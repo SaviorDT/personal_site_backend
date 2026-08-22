@@ -160,6 +160,35 @@ func convertToStoragePath(path string, c *gin.Context) (string, error) {
 	return filepath.Join(storageRoot, storagePath), nil
 }
 
+type FileType uint8
+
+const (
+	NormalFile FileType = iota
+	TmpFile
+	MetadataFile
+)
+
+func getFilePath(userID uint, path string, fileType FileType) (string, error) {
+	storageRoot, err := GetStorageRoot()
+	if err != nil {
+		return "", err
+	}
+
+	var subPath string
+	switch fileType {
+	case NormalFile:
+		subPath = filepath.Join("data", fmt.Sprintf("%d", userID), path)
+	case TmpFile:
+		subPath = filepath.Join("tmp", fmt.Sprintf("%d", userID), path)
+	case MetadataFile:
+		subPath = filepath.Join("meta", fmt.Sprintf("%d", userID), path)
+	default:
+		return "", fmt.Errorf("unknown file type: %d", fileType)
+	}
+
+	return filepath.Join(storageRoot, subPath), nil
+}
+
 func GetStorageRoot() (string, error) {
 	// 獲取專案根目錄路徑
 	projectRoot, err := getProjectRoot()

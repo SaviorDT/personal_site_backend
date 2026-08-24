@@ -34,6 +34,9 @@ func (s storageRouter) RegisterRoutes(r *gin.RouterGroup, db *gorm.DB) {
 	r.POST("/file/*file_path", func(c *gin.Context) {
 		storageController.UploadFile(c)
 	})
+	r.PUT("/file/*file_path", func(c *gin.Context) {
+		storageController.WriteChunk(c)
+	})
 	r.PATCH("/file/*file_path", func(c *gin.Context) {
 		storageController.UpdateFile(c)
 	})

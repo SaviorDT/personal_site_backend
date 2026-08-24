@@ -129,42 +129,15 @@ func writeMultipartFile(filePath string, file multipart.File) error {
 	return nil
 }
 
-func convertToTmpDataPath(path string, c *gin.Context) (string, error) {
-	userID := utils.GetUserID(c)
-	tmpDataPath := filepath.Join("tmp", fmt.Sprintf("%d", userID), path)
-	storageRoot, err := GetStorageRoot()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(storageRoot, tmpDataPath), nil
-}
-
-// func convertToMetadataPath(path string, c *gin.Context) (string, error) {
-// 	userID := utils.GetUserID(c)
-// 	metadataPath := filepath.Join("data", fmt.Sprintf("%d", userID), "metadata", path)
-// 	storageRoot, err := GetStorageRoot()
-// 	if err != nil {
-// 		return "", err
-// 	}
-// 	return filepath.Join(storageRoot, metadataPath), nil
-// }
-
 func convertToStoragePath(path string, c *gin.Context) (string, error) {
 	userID := utils.GetUserID(c)
-	userNickname := utils.GetUserNickname(c)
-	storagePath := filepath.Join("data", fmt.Sprintf("%d", userID), userNickname, path)
-	storageRoot, err := GetStorageRoot()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(storageRoot, storagePath), nil
+	return getFilePath(userID, path, NormalFile)
 }
 
 type FileType uint8
 
 const (
 	NormalFile FileType = iota
-	TmpFile
 	MetadataFile
 )
 
@@ -178,8 +151,6 @@ func getFilePath(userID uint, path string, fileType FileType) (string, error) {
 	switch fileType {
 	case NormalFile:
 		subPath = filepath.Join("data", fmt.Sprintf("%d", userID), path)
-	case TmpFile:
-		subPath = filepath.Join("tmp", fmt.Sprintf("%d", userID), path)
 	case MetadataFile:
 		subPath = filepath.Join("meta", fmt.Sprintf("%d", userID), path)
 	default:
@@ -189,7 +160,14 @@ func getFilePath(userID uint, path string, fileType FileType) (string, error) {
 	return filepath.Join(storageRoot, subPath), nil
 }
 
+// storageRootOverride lets tests redirect the storage root to a temp dir.
+var storageRootOverride string
+
 func GetStorageRoot() (string, error) {
+	if storageRootOverride != "" {
+		return storageRootOverride, nil
+	}
+
 	// 獲取專案根目錄路徑
 	projectRoot, err := getProjectRoot()
 	if err != nil {

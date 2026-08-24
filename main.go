@@ -1,6 +1,7 @@
 package main
 
 import (
+	"log"
 	"strings"
 	"time"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"personal_site/config"
+	"personal_site/controllers/storage"
 	"personal_site/database"
 	"personal_site/routers"
 	"personal_site/tasks"
@@ -84,14 +86,11 @@ func startSetup() {
 		gin.SetMode(gin.ReleaseMode)
 	}
 
-	// 清理 storage tmp 目錄
-	tasks.ClearTmpStorage()
-	// tmpStoragePath, err := storage.GetStorageRoot()
-	// if err != nil {
-	// 	panic(err)
-	// }
-	// tmpStoragePath = filepath.Join(tmpStoragePath, "tmp")
-	// os.RemoveAll(tmpStoragePath)
+	// 清理重啟前殘留的上傳（須在 router 接受請求前執行）
+	if err := storage.CleanupOrphanedUploads(); err != nil {
+		log.Println("[startSetup] cleanup orphaned uploads error:", err)
+	}
+	tasks.ClearExpiredUploads()
 
 	// set timezone
 	if timezone, err := config.GetVariableAsString("TIMEZONE"); err == nil {

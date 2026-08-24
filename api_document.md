@@ -444,6 +444,12 @@ DELETE /storage/folder/documents/temp
   }
   ```
 - `404 Not Found`: File not found (served by web server)
+- `423 Locked`: The file has an upload in progress (it exists on disk pre-allocated to its final size, but isn't fully written yet)
+  ```json
+  {
+    "error": "File has an upload in progress"
+  }
+  ```
 
 **Example**:
 ```bash
@@ -453,90 +459,130 @@ GET /storage/file/documents/2024/report.pdf
 ---
 
 ### POST /storage/file/*file_path
-**Description**: Upload a file to storage with chunked upload support for large files
+**Description**: Start a resumable upload session for a file. The client declares the final file size up front so the server can pre-allocate it, and receives back a `session_id` that every following `PUT` (and an eventual cancel) must present.
+
+Calling this again for a path that already has an upload in progress is always allowed: it simply starts a brand new session and mints a new `session_id`. The previous session is implicitly invalidated — any `PUT` still carrying the old `session_id` is rejected with `403`, not merged into the new session's data.
+
+If a *finished* file already exists at this path, starting a new upload overwrites it once the new upload completes (same behavior as before).
 
 **Path Parameters**:
 - `file_path` (string, required): The destination file path (supports nested paths, e.g., `/documents/2024/report.pdf`)
 
-**Form Data (multipart/form-data)**:
-- `file_id` (string, required): Unique identifier for the file (used for chunked uploads)
-- `chunk_index` (integer, required): Index of current chunk (0-based)
-- `total_chunks` (integer, required): Total number of chunks for this file
-- `chunk_data` (file, required): The file chunk data
+**Request Body** (`application/json`):
+```json
+{
+  "size": 10485760
+}
+```
+- `size` (integer, required): Final size of the file, in bytes.
 
 **Headers**:
 - `Cookie`: auth_token (optional) - Authentication cookie for user identification
-- `Content-Type`: multipart/form-data
 
-**Success Response (200)**:
-For non-final chunks:
+**Success Response (201)**:
 ```json
 {
-  "message": "Chunk uploaded successfully"
-}
-```
-
-For final chunk (file complete):
-```json
-{
-  "message": "File uploaded successfully"
+  "session_id": "5b1e7e0e-3c2b-4b8b-9f2a-2f7a6a6b9e10"
 }
 ```
 
 **Error Responses**:
-- `400 Bad Request`: Invalid request parameters
+- `400 Bad Request`: Invalid request payload
   ```json
   {
-    "error": "Cannot upload file"
+    "error": "Invalid request payload"
   }
   ```
-- `400 Bad Request`: Missing chunk data
+- `500 Internal Server Error`: Failed to create upload session
   ```json
   {
-    "error": "Missing chunk_data"
+    "error": "Failed to create upload session"
   }
   ```
-- `500 Internal Server Error`: Upload failed
-  ```json
-  {
-    "error": "Failed to save file"
-  }
-  ```
-
-**Chunked Upload Process**:
-1. Split large files into chunks (recommended: 1-10MB per chunk)
-2. Upload each chunk with the same `file_id` and sequential `chunk_index`
-3. Server automatically merges chunks when the final chunk is received
-4. Temporary chunks are stored in `tmp/upload_chunks/{file_id}/` during upload
 
 **Example**:
 ```bash
-# Upload chunk 0 of 3
 POST /storage/file/documents/large_video.mp4
-Content-Type: multipart/form-data
+Content-Type: application/json
 
-file_id=unique_file_123
-chunk_index=0
-total_chunks=3
-chunk_data=<binary_chunk_0>
+{
+  "size": 104857600
+}
+```
 
-# Upload chunk 1 of 3
-POST /storage/file/documents/large_video.mp4
-Content-Type: multipart/form-data
+---
 
-file_id=unique_file_123
-chunk_index=1
-total_chunks=3
-chunk_data=<binary_chunk_1>
+### PUT /storage/file/*file_path
+**Description**: Write one segment of an in-progress upload at a given byte offset. There is no fixed chunk size or count — each call carries whatever range of bytes the client currently has (e.g. sized to its measured network speed) as a raw binary body, not multipart. Segments may be sent in any order and **in parallel**, as long as no two segments in flight overlap; the server tracks which byte ranges are still missing and reports completion once every byte has arrived.
 
-# Upload final chunk 2 of 3 (triggers merge)
-POST /storage/file/documents/large_video.mp4
-Content-Type: multipart/form-data
+**Path Parameters**:
+- `file_path` (string, required): The file path an upload session was started for
 
-file_id=unique_file_123
-chunk_index=2
-total_chunks=3
-chunk_data=<binary_chunk_2>
+**Query Parameters**:
+- `session_id` (string, required): The session ID returned by `POST /storage/file/*file_path`
+- `offset` (integer, required): Byte offset in the file where this segment starts
+
+**Body**: raw binary — the bytes for this segment (`offset` to `offset + length`)
+
+**Headers**:
+- `Cookie`: auth_token (optional) - Authentication cookie for user identification
+
+**Success Response (200)**:
+```json
+{
+  "status": "in_progress"
+}
+```
+or, on the call that supplies the last missing byte range:
+```json
+{
+  "status": "completed"
+}
+```
+
+**Error Responses**:
+- `400 Bad Request`: Missing `session_id`, or missing/invalid `offset`
+  ```json
+  {
+    "error": "Missing session_id"
+  }
+  ```
+- `403 Forbidden`: `session_id` doesn't match the active session for this path (wrong, or superseded by a newer `POST`)
+  ```json
+  {
+    "error": "Invalid or expired session_id"
+  }
+  ```
+- `404 Not Found`: No active upload session for this path (never started, already finished, cancelled, or expired)
+  ```json
+  {
+    "error": "Upload session not found"
+  }
+  ```
+- `409 Conflict`: This segment overlaps a byte range that was already written
+  ```json
+  {
+    "error": "Write overlaps with already written data"
+  }
+  ```
+- `500 Internal Server Error`: Failed to write the segment to disk
+  ```json
+  {
+    "error": "Failed to write chunk"
+  }
+  ```
+
+**Example**:
+```bash
+PUT /storage/file/documents/large_video.mp4?session_id=5b1e7e0e-3c2b-4b8b-9f2a-2f7a6a6b9e10&offset=0
+Content-Type: application/octet-stream
+
+<binary bytes 0..2097151>
+
+PUT /storage/file/documents/large_video.mp4?session_id=5b1e7e0e-3c2b-4b8b-9f2a-2f7a6a6b9e10&offset=2097152
+Content-Type: application/octet-stream
+
+<binary bytes 2097152..4194303>
 ```
 
 ---
@@ -580,6 +626,12 @@ chunk_data=<binary_chunk_2>
     "error": "Invalid new file path"
   }
   ```
+- `423 Locked`: The source or destination path has an upload in progress
+  ```json
+  {
+    "error": "File has an upload in progress"
+  }
+  ```
 - `500 Internal Server Error`: Failed to update file
   ```json
   {
@@ -606,10 +658,13 @@ Content-Type: application/json
 ---
 
 ### DELETE /storage/file/*file_path
-**Description**: Delete a file from storage
+**Description**: Delete a finished file from storage. Passing a `session_id` query parameter switches this into **cancelling an in-progress upload** instead (removes the pre-allocated data file and the session, matching the ID from `POST`) — the two are mutually exclusive.
 
 **Path Parameters**:
 - `file_path` (string, required): The file path to delete
+
+**Query Parameters**:
+- `session_id` (string, optional): If present, cancels the matching upload session instead of deleting a finished file
 
 **Headers**:
 - `Cookie`: auth_token (optional) - Authentication cookie for user identification
@@ -620,6 +675,12 @@ Content-Type: application/json
   "message": "File deleted successfully"
 }
 ```
+or, when cancelling with `session_id`:
+```json
+{
+  "message": "Upload cancelled successfully"
+}
+```
 
 **Error Responses**:
 - `400 Bad Request`: Invalid file path
@@ -628,16 +689,23 @@ Content-Type: application/json
     "error": "Cannot delete file"
   }
   ```
-- `500 Internal Server Error`: Failed to delete file
+- `403 Forbidden`: `session_id` given but it doesn't match the active session (cancel only)
+- `404 Not Found`: `session_id` given but there is no active session for this path (cancel only)
+- `423 Locked`: Plain delete (no `session_id`) attempted while the file has an upload in progress
   ```json
   {
-    "error": "Failed to delete file"
+    "error": "File has an upload in progress"
   }
   ```
+- `500 Internal Server Error`: Failed to delete file / cancel upload
 
 **Example**:
 ```bash
+# Delete a finished file
 DELETE /storage/file/documents/unwanted_file.txt
+
+# Cancel an in-progress upload instead
+DELETE /storage/file/documents/large_video.mp4?session_id=5b1e7e0e-3c2b-4b8b-9f2a-2f7a6a6b9e10
 ```
 
 ---
@@ -649,6 +717,9 @@ DELETE /storage/file/documents/unwanted_file.txt
 - User have their own storage if they logged in and they share a storage with other users if they did not log in.
 - Folder and file names are case-sensitive
 - The `*folder_path` and `*file_path` parameters capture the entire path after `/folder/` or `/file/`
+- A file upload is a two-step, resumable process: `POST` starts a session and returns a `session_id`, then one or more `PUT` calls (in any order, and safely in parallel, as long as byte ranges don't overlap) send the actual bytes at chosen offsets. The server reports `"status": "completed"` on the `PUT` call that supplies the last missing byte range — there is no separate "finalize" call.
+- While a file has an upload in progress, `GET`/`PATCH`/plain `DELETE` on that same path are rejected with `423 Locked`, since the underlying file is already pre-allocated to its final size but not yet fully written.
+- An upload session that receives no `PUT` for over an hour is treated as abandoned and purged automatically (its pre-allocated file and session are removed); to give something up sooner, cancel it explicitly via `DELETE ...?session_id=...`.
 
 ## Battle Cat APIs
 

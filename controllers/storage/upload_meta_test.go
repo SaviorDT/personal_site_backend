@@ -46,61 +46,61 @@ func TestOverlappingUpload(t *testing.T) {
 	}
 
 	// init
-	err := meta.markBytesWritten(30, 20, func() error { t.Fatal("Should not marked as complete"); return nil })
+	_, err := meta.markBytesWritten(30, 20, func() error { t.Fatal("Should not marked as complete"); return nil })
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
 
-	err = meta.markBytesWritten(70, 20, func() error { t.Fatal("Should not marked as complete"); return nil })
+	_, err = meta.markBytesWritten(70, 20, func() error { t.Fatal("Should not marked as complete"); return nil })
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
 
 	// overlapping writes
-	err = meta.markBytesWritten(50, 30, func() error { t.Fatal("Should not marked as complete"); return nil })
+	_, err = meta.markBytesWritten(50, 30, func() error { t.Fatal("Should not marked as complete"); return nil })
 	if err != ErrOverlappingWrite {
 		t.Fatalf("Expected ErrOverlappingWrite, but got: %v", err)
 	}
 
-	err = meta.markBytesWritten(40, 30, func() error { t.Fatal("Should not marked as complete"); return nil })
+	_, err = meta.markBytesWritten(40, 30, func() error { t.Fatal("Should not marked as complete"); return nil })
 	if err != ErrOverlappingWrite {
 		t.Fatalf("Expected ErrOverlappingWrite, but got: %v", err)
 	}
 
-	err = meta.markBytesWritten(60, 20, func() error { t.Fatal("Should not marked as complete"); return nil })
+	_, err = meta.markBytesWritten(60, 20, func() error { t.Fatal("Should not marked as complete"); return nil })
 	if err != ErrOverlappingWrite {
 		t.Fatalf("Expected ErrOverlappingWrite, but got: %v", err)
 	}
 
-	err = meta.markBytesWritten(40, 40, func() error { t.Fatal("Should not marked as complete"); return nil })
+	_, err = meta.markBytesWritten(40, 40, func() error { t.Fatal("Should not marked as complete"); return nil })
 	if err != ErrOverlappingWrite {
 		t.Fatalf("Expected ErrOverlappingWrite, but got: %v", err)
 	}
 
-	err = meta.markBytesWritten(30, 60, func() error { t.Fatal("Should not marked as complete"); return nil })
+	_, err = meta.markBytesWritten(30, 60, func() error { t.Fatal("Should not marked as complete"); return nil })
 	if err != ErrOverlappingWrite {
 		t.Fatalf("Expected ErrOverlappingWrite, but got: %v", err)
 	}
 
-	err = meta.markBytesWritten(0, 100, func() error { t.Fatal("Should not marked as complete"); return nil })
+	_, err = meta.markBytesWritten(0, 100, func() error { t.Fatal("Should not marked as complete"); return nil })
 	if err != ErrOverlappingWrite {
 		t.Fatalf("Expected ErrOverlappingWrite, but got: %v", err)
 	}
 
 
 	// It should still allow valid writes
-	err = meta.markBytesWritten(0, 30, func() error { t.Fatal("Should not marked as complete"); return nil })
+	_, err = meta.markBytesWritten(0, 30, func() error { t.Fatal("Should not marked as complete"); return nil })
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
 
-	err = meta.markBytesWritten(50, 20, func() error { t.Fatal("Should not marked as complete"); return nil })
+	_, err = meta.markBytesWritten(50, 20, func() error { t.Fatal("Should not marked as complete"); return nil })
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}
 
 	finished := false
-	err = meta.markBytesWritten(90, 10, func() error { finished = true; return nil })
+	_, err = meta.markBytesWritten(90, 10, func() error { finished = true; return nil })
 	if err != nil {
 		t.Fatalf("Unexpected error: %v", err)
 	}

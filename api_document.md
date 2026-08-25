@@ -715,6 +715,170 @@ DELETE /storage/file/documents/large_video.mp4?session_id=5b1e7e0e-3c2b-4b8b-9f2
 
 ---
 
+### Share APIs
+
+Public, unauthenticated links into a file or folder in storage. A share code is created by the owner (or, for anonymous storage, by anyone — see [Storage Notes](#storage-notes)) and can then be used by anyone who has the code, without logging in.
+
+- `expires_at` is enforced: requests against an expired share code are rejected with `410 Gone`.
+- `use_count` is purely informational — it is incremented on every successful access but never enforced as a limit.
+- `disabled` is reserved for a future "revoke a share" feature. Nothing sets it today, but the consuming endpoints already check it (`403 Forbidden`).
+- A share code created for a file only works with `GET /storage/share_file/*share_code`; one created for a folder only works with the two `GET /storage/share_folder/...` endpoints. Using the wrong one is a `400 Bad Request`.
+
+#### GET /storage/share_code/*file_or_folder_path
+**Description**: Create a share code for a file or folder. Whether it's a file or a folder is auto-detected from disk — never taken from the caller — and the code always points at the caller's own storage (or the shared anonymous storage, if not logged in), the same scoping every other storage endpoint uses.
+
+**Path Parameters**:
+- `file_or_folder_path` (string, required): The file or folder path to share (supports nested paths, e.g., `/documents/2024`)
+
+**Query Parameters**:
+- `expires_in` (integer, optional): Lifetime of the share code in seconds. Defaults to `604800` (7 days) if omitted. Must be a positive integer no greater than `31536000` (1 year); out-of-range or non-numeric values are rejected rather than clamped.
+
+**Headers**:
+- `Cookie`: auth_token (optional) - Authentication cookie for user identification
+
+**Success Response (201)**:
+```json
+{
+  "data": {
+    "code": "aZ3kQ9mN1pXeT7cW",
+    "owner_id": null,
+    "path": "documents/2024",
+    "type": "folder",
+    "expires_at": "2026-09-01T12:00:00Z",
+    "use_count": 0,
+    "disabled": false,
+    "created_at": "2026-08-25T12:00:00Z",
+    "updated_at": "2026-08-25T12:00:00Z"
+  }
+}
+```
+
+**Response Schema**:
+  - `code` (string): The generated share code (16-character base62 string)
+  - `owner_id` (number|null): ID of the user who created the share, or `null` if created while logged out
+  - `path` (string): The shared path, relative to the owner's storage root
+  - `type` (string): `"file"` or `"folder"`
+  - `expires_at` (string): ISO 8601 timestamp after which the share code stops working
+  - `use_count` (number): Number of times the share code has been used so far (informational only, not enforced)
+  - `disabled` (bool): Always `false` today; reserved for a future revoke feature
+  - `created_at` / `updated_at` (string): ISO 8601 timestamps
+
+**Error Responses**:
+- `400 Bad Request`: Invalid `expires_in`
+  ```json
+  {
+    "error": "Invalid expires_in: must be a positive integer number of seconds"
+  }
+  ```
+- `404 Not Found`: Path does not exist
+  ```json
+  {
+    "error": "Path not found"
+  }
+  ```
+- `500 Internal Server Error`: Failed to generate or persist the share code
+
+**Example**:
+```bash
+GET /storage/share_code/documents/2024?expires_in=3600
+```
+
+---
+
+#### GET /storage/share_file/:share_code
+**Description**: Download the file a share code points at. Public — no authentication required.
+
+**Path Parameters**:
+- `share_code` (string, required): A share code created for a file
+
+**Success Response (200)**:
+- Returns the file content with appropriate Content-Type header
+
+**Error Responses**:
+- `400 Bad Request`: The share code exists but was created for a folder, not a file
+  ```json
+  {
+    "error": "Share code type mismatch: expected file, got folder"
+  }
+  ```
+- `403 Forbidden`: Share code is disabled
+- `404 Not Found`: Share code does not exist
+- `410 Gone`: Share code has expired
+- `423 Locked`: The underlying file has an upload in progress
+
+**Example**:
+```bash
+GET /storage/share_file/aZ3kQ9mN1pXeT7cW
+```
+
+---
+
+#### GET /storage/share_folder/:share_code/file/*file_path
+**Description**: Download a file nested inside a shared folder. `file_path` is resolved relative to the folder the share code points at, not the caller's storage root. Public — no authentication required.
+
+**Path Parameters**:
+- `share_code` (string, required): A share code created for a folder
+- `file_path` (string, required): Path to the file, relative to the shared folder (supports nested paths, e.g., `sub/report.pdf`)
+
+**Success Response (200)**:
+- Returns the file content with appropriate Content-Type header
+
+**Error Responses**:
+- `400 Bad Request`: The share code was created for a file, not a folder; or `file_path` resolves outside the shared folder
+- `403 Forbidden`: Share code is disabled
+- `404 Not Found`: Share code does not exist
+- `410 Gone`: Share code has expired
+- `423 Locked`: The underlying file has an upload in progress
+
+**Example**:
+```bash
+GET /storage/share_folder/aZ3kQ9mN1pXeT7cW/file/sub/report.pdf
+```
+
+---
+
+#### GET /storage/share_folder/:share_code/folder/*folder_path
+**Description**: List the contents of a folder nested inside a shared folder (or the shared folder's own root, if `folder_path` is empty). `folder_path` is resolved relative to the folder the share code points at. Public — no authentication required.
+
+**Path Parameters**:
+- `share_code` (string, required): A share code created for a folder
+- `folder_path` (string, required): Path to the subfolder to list, relative to the shared folder; use `/` (i.e. a trailing slash with nothing after it) to list the shared folder's own root
+
+**Success Response (200)**:
+```json
+[
+    {
+        "is_dir": true,
+        "name": "sub",
+        "size": 4096,
+        "mime": "inode/directory"
+    },
+    {
+        "is_dir": false,
+        "name": "report.pdf",
+        "size": 20480,
+        "mime": "application/pdf"
+    }
+]
+```
+
+**Response Schema**: Same as [GET /storage/folder/*folder_path](#get-storagefolderfolder_path).
+
+**Note**: If the resolved folder can't be read (e.g. it doesn't exist), the response is `200` with an empty object `{}`, matching `GET /storage/folder/*folder_path`.
+
+**Error Responses**:
+- `400 Bad Request`: The share code was created for a file, not a folder; or `folder_path` resolves outside the shared folder
+- `403 Forbidden`: Share code is disabled
+- `404 Not Found`: Share code does not exist
+- `410 Gone`: Share code has expired
+
+**Example**:
+```bash
+GET /storage/share_folder/aZ3kQ9mN1pXeT7cW/folder/sub
+```
+
+---
+
 ## Storage Notes
 
 - All folder and file paths support nested directory structures
@@ -725,6 +889,7 @@ DELETE /storage/file/documents/large_video.mp4?session_id=5b1e7e0e-3c2b-4b8b-9f2
 - A file upload is a two-step, resumable process: `POST` starts a session and returns a `session_id`, then one or more `PUT` calls (in any order, and safely in parallel, as long as byte ranges don't overlap) send the actual bytes at chosen offsets. The server reports `"status": "completed"` on the `PUT` call that supplies the last missing byte range — there is no separate "finalize" call.
 - While a file has an upload in progress, `GET`/`PATCH`/plain `DELETE` on that same path are rejected with `423 Locked`, since the underlying file is already pre-allocated to its final size but not yet fully written.
 - An upload session that receives no `PUT` for over an hour is treated as abandoned and purged automatically (its pre-allocated file and session are removed); to give something up sooner, cancel it explicitly via `DELETE ...?session_id=...`.
+- Share codes (see [Share APIs](#share-apis)) follow the same ownership scoping as everything else here: anyone, logged in or not, can create a share code for a path under their own storage (or the shared anonymous storage, if not logged in) — there's no separate permission check, since the path itself is already namespaced to the caller.
 
 ## Battle Cat APIs
 

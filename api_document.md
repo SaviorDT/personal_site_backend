@@ -314,12 +314,14 @@ POST /storage/folder/documents/2024/reports
     {
         "is_dir": true,
         "name": "test",
-        "size": 4096
+        "size": 4096,
+        "mime": "inode/directory"
     },
     {
         "is_dir": false,
         "name": "test.txt",
-        "size": 3
+        "size": 3,
+        "mime": "text/plain; charset=utf-8"
     }
 ]
 ```
@@ -328,9 +330,12 @@ POST /storage/folder/documents/2024/reports
   - `name` (string): File or folder name
   - `is_dir` (bool): Whether it is a folder
   - `size` (number): File or folder size in bytes
+  - `mime` (string): MIME type. Directories are always `inode/directory`; files are guessed from the extension, falling back to content sniffing and then `application/octet-stream`
+
+**Note**: If the folder path can't be read (e.g. it doesn't exist), the response is `200` with an empty object `{}` rather than an empty array or an error.
 
 **Error Responses**:
-- `500 Internal Server Error`: Failed to list folder contents
+- `500 Internal Server Error`: Failed to resolve the folder path
   ```json
   {
     "error": "Failed to list folder contents"

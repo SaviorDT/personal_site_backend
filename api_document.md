@@ -1023,7 +1023,7 @@ The Reurl APIs allow users to create, manage, and use short URL redirects. Users
 
 **Request Body Schema**:
 - `target_url` (string, required): The URL to redirect to (must be valid URL)
-- `expires_in` (string, optional): Expiration duration. Allowed values: "1h", "12h", "1d", "7d", "30d". Defaults to "7d"
+- `expires_in` (string, optional): Expiration duration. Allowed values: "1h", "12h", "1d", "7d", "30d", "365d". Defaults to "7d"
 - `key` (string, optional): Everyone including who not authrized can access the reurl record by a key. The server will generate a key if not found in request body.
 
 **Headers**:

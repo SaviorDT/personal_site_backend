@@ -15,6 +15,7 @@ var allowedExpires = map[string]time.Duration{
     "1d":  24 * time.Hour,
     "7d":  7 * 24 * time.Hour,
     "30d": 30 * 24 * time.Hour,
+    "365d": 365 * 24 * time.Hour,
 }
 
 // parseExpiresIn parses the optional expires_in string and returns an *time.Time

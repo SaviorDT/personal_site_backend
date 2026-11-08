@@ -11,3 +11,7 @@ _Avoid_: Received email, incoming mail
 **Outbound Email**:
 An email the site sends to someone else through Resend.
 _Avoid_: Sent email, outgoing mail
+
+**Forwarding**:
+Re-sending every Inbound Email to one fixed recipient, with the original sender kept as the reply address.
+_Avoid_: Relay, redirect

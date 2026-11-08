@@ -1265,7 +1265,7 @@ GET /reurl/redirect/abc123
 ## Mail APIs
 
 ### POST /mail/webhook/resend
-**Description**: Receives webhook events from Resend. It is called by Resend, not by clients. It does **not** use JWT; requests are authenticated by the Svix signature (`RESEND_WEBHOOK_SECRET`). Currently only `email.received` (an Inbound Email) is handled; other event types are acknowledged and ignored.
+**Description**: Receives webhook events from Resend. It is called by Resend, not by clients. It does **not** use JWT; requests are authenticated by the Svix signature (`RESEND_WEBHOOK_SECRET`). Currently only `email.received` (an Inbound Email) is handled: it is forwarded to the recipient in `MAIL_FORWARD_TO`. Other event types are acknowledged and ignored.
 
 **Headers (set by Resend, required)**:
 - `svix-id`
@@ -1290,10 +1290,12 @@ Unsupported event types return `{ "message": "ignored" }` with 200 so Resend doe
 **Error Responses**:
 - `400 Bad Request`: Signature valid but body is not valid JSON
 - `401 Unauthorized`: Missing or invalid signature, or timestamp outside the tolerance window
-- `500 Internal Server Error`: Handling the event failed (Resend will retry)
+- `500 Internal Server Error`: Handling the event failed, e.g. fetching or forwarding the email failed or `MAIL_FORWARD_FROM` / `MAIL_FORWARD_TO` / `RESEND_API_KEY` is wrong (Resend will retry)
 - `503 Service Unavailable`: `RESEND_WEBHOOK_SECRET` is not configured (requests are never accepted unverified)
 
 ## Mail Notes
 
 - Body size and rate limiting for this endpoint rely on the Nginx reverse proxy.
-- Currently the raw `email.received` payload is written to `/app/backend/mail.txt` for development; this is temporary.
+- Forwarding: each Inbound Email is re-sent from `MAIL_FORWARD_FROM` to `MAIL_FORWARD_TO` with the original sender in `Reply-To`, the original subject, a short block of the original From/To/Cc/Date above the body, and attachments passed by download URL.
+- Retries are safe: the forward uses the email id as Resend idempotency key, so one Inbound Email is forwarded at most once.
+- Mail whose sender is `MAIL_FORWARD_FROM` is ignored to prevent forwarding loops.

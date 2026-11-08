@@ -4,6 +4,8 @@ How the engineering skills should consume this repo's domain documentation when 
 
 ## Before exploring, read these
 
+- **`docs/agents/engineering-principles.md`**: standing requirements (security, maintainability, extensibility) that apply to every change. Always read this one; it is never optional.
+- **`docs/agents/git-workflow.md`**: git state-changing commands are forbidden without explicit permission. Always read this one too.
 - **`CONTEXT.md`** at the repo root, or
 - **`CONTEXT-MAP.md`** at the repo root if it exists: it points at one `CONTEXT.md` per context. Read each one relevant to the topic.
 - **`docs/adr/`**: read ADRs that touch the area you're about to work in. In multi-context repos, also check `src/<context>/docs/adr/` for context-scoped decisions.

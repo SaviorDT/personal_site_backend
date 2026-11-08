@@ -1259,3 +1259,41 @@ GET /reurl/redirect/abc123
 - Users can only manage their own reurls unless they have admin role
 - The redirect endpoint is public and can be shared freely
 - Expiration times are calculated from creation/update time
+
+---
+
+## Mail APIs
+
+### POST /mail/webhook/resend
+**Description**: Receives webhook events from Resend. It is called by Resend, not by clients. It does **not** use JWT; requests are authenticated by the Svix signature (`RESEND_WEBHOOK_SECRET`). Currently only `email.received` (an Inbound Email) is handled; other event types are acknowledged and ignored.
+
+**Headers (set by Resend, required)**:
+- `svix-id`
+- `svix-timestamp` (must be within 5 minutes of server time)
+- `svix-signature`
+
+**Request Body**: The raw Resend event, e.g.
+```json
+{
+  "type": "email.received",
+  "created_at": "2026-11-08T14:56:00.000Z",
+  "data": { "email_id": "...", "from": "...", "to": ["..."], "subject": "..." }
+}
+```
+
+**Success Response (200)**:
+```json
+{ "message": "ok" }
+```
+Unsupported event types return `{ "message": "ignored" }` with 200 so Resend does not retry them.
+
+**Error Responses**:
+- `400 Bad Request`: Signature valid but body is not valid JSON
+- `401 Unauthorized`: Missing or invalid signature, or timestamp outside the tolerance window
+- `500 Internal Server Error`: Handling the event failed (Resend will retry)
+- `503 Service Unavailable`: `RESEND_WEBHOOK_SECRET` is not configured (requests are never accepted unverified)
+
+## Mail Notes
+
+- Body size and rate limiting for this endpoint rely on the Nginx reverse proxy.
+- Currently the raw `email.received` payload is written to `/app/backend/mail.txt` for development; this is temporary.

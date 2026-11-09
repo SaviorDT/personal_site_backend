@@ -159,3 +159,25 @@ func TestMailWebhookResend(t *testing.T) {
 		assert.Contains(t, []int{http.StatusUnauthorized, http.StatusServiceUnavailable}, w.Code)
 	})
 }
+
+func TestMailWebhookForwardsThroughInjectedClient(t *testing.T) {
+	t.Setenv("RESEND_WEBHOOK_SECRET", webhookTestSecret)
+	t.Setenv("MAIL_FORWARD_FROM", forwardFrom)
+	t.Setenv("MAIL_FORWARD_TO", forwardTo)
+	setup(t)
+	mailFake.email = sampleEmail()
+
+	body := `{"type":"email.received","created_at":"2026-11-08T14:56:00.000Z","data":{"email_id":"em_1","from":"alice@sender.example"}}`
+	req, _ := http.NewRequest(http.MethodPost, "/mail/webhook/resend", strings.NewReader(body))
+	for k, v := range signedHeaders(body, time.Now()) {
+		req.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	// The forward goes out through the fake, so no real Resend is reached.
+	assert.Equal(t, http.StatusOK, w.Code)
+	if assert.Len(t, mailFake.sent, 1) {
+		assert.Equal(t, []string{forwardTo}, mailFake.sent[0].To)
+	}
+}

@@ -1,6 +1,8 @@
 package routers
 
 import (
+	"log"
+
 	"personal_site/config"
 	"personal_site/controllers"
 	mailController "personal_site/controllers/mail"
@@ -16,12 +18,18 @@ type Router interface {
 
 // RegisterRouters wires every route with the real Resend client.
 func RegisterRouters(r *gin.Engine, db *gorm.DB) {
-	apiKey, _ := config.GetVariableAsString("RESEND_API_KEY")
+	// Mail is optional: a missing key must not stop the site, but we say so at
+	// startup. Without it, sending and forwarding fail at request time.
+	apiKey, err := config.GetVariableAsString("RESEND_API_KEY")
+	if err != nil {
+		log.Printf("mail: RESEND_API_KEY not set; sending and forwarding emails will not work")
+	}
 	RegisterRoutersWithMailClient(r, db, mailController.NewResendMailClient(apiKey))
 }
 
 // RegisterRoutersWithMailClient is RegisterRouters with the mail client given,
-// so tests can send through a fake and never reach Resend.
+// so tests can send through a fake and never reach Resend. Every router that
+// needs mail shares this one client.
 func RegisterRoutersWithMailClient(r *gin.Engine, db *gorm.DB, mailClient mailController.MailClient) {
 	apiPathPrefix, _ := config.GetVariableAsString("API_PATH_PREFIX")
 	mainRouter := r.Group(apiPathPrefix)
@@ -38,7 +46,7 @@ func RegisterRoutersWithMailClient(r *gin.Engine, db *gorm.DB, mailClient mailCo
 	var reurlRouterVal Router = reurlRouter{}
 	reurlRouterVal.RegisterRoutes(mainRouter.Group("/reurl"), db)
 
-	var mailRouterVal Router = mailRouter{}
+	var mailRouterVal Router = mailRouter{mailClient: mailClient}
 	mailRouterVal.RegisterRoutes(mainRouter.Group("/mail"), db)
 
 	mainRouter.GET("/get-yt-data-api-token", middlewares.AuthOptional(), func(c *gin.Context) {

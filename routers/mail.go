@@ -10,12 +10,16 @@ import (
 	mailController "personal_site/controllers/mail"
 )
 
-type mailRouter struct{}
+type mailRouter struct {
+	// mailClient fetches and sends mail for forwarding; tests pass a fake.
+	mailClient mailController.MailClient
+}
 
-func (mailRouter) RegisterRoutes(r *gin.RouterGroup, _ *gorm.DB) {
+func (m mailRouter) RegisterRoutes(r *gin.RouterGroup, _ *gorm.DB) {
 	// Mail is optional: a missing setting must not stop the site, but we say so
 	// at startup. Without the webhook secret the endpoint answers 503; without
-	// the others, forwarding fails with 500 so Resend retries later.
+	// the forward addresses, forwarding fails with 500 so Resend retries later.
+	// RESEND_API_KEY is checked where the client is built (RegisterRouters).
 	var missing []string
 	get := func(name string) string {
 		value, err := config.GetVariableAsString(name)
@@ -25,7 +29,6 @@ func (mailRouter) RegisterRoutes(r *gin.RouterGroup, _ *gorm.DB) {
 		return value
 	}
 	secret := get("RESEND_WEBHOOK_SECRET")
-	apiKey := get("RESEND_API_KEY")
 	forwardFrom := get("MAIL_FORWARD_FROM")
 	forwardTo := get("MAIL_FORWARD_TO")
 	if len(missing) > 0 {
@@ -34,7 +37,7 @@ func (mailRouter) RegisterRoutes(r *gin.RouterGroup, _ *gorm.DB) {
 
 	webhook := mailController.NewWebhookController(
 		mailController.NewResendWebhookVerifier(secret),
-		mailController.NewForwarder(mailController.NewResendMailClient(apiKey), forwardFrom, forwardTo),
+		mailController.NewForwarder(m.mailClient, forwardFrom, forwardTo),
 	)
 	r.POST("/webhook/resend", webhook.HandleResend)
 }

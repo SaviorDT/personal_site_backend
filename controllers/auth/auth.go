@@ -39,7 +39,7 @@ type changePasswordRequest struct {
 	NewPassword string `json:"new_password" binding:"required,min=8"`
 }
 
-func Register(c *gin.Context, db *gorm.DB) {
+func Register(c *gin.Context, db *gorm.DB, sender VerificationSender) {
 	var req registerRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(400, gin.H{"error": err.Error()})
@@ -64,7 +64,14 @@ func Register(c *gin.Context, db *gorm.DB) {
 		c.JSON(500, gin.H{"error": "Failed to create user"})
 		return
 	}
-	c.JSON(200, gin.H{"message": "User registered successfully", "user_id": user.ID})
+
+	// Registration stands even if the mail fails: the user can ask again via /auth/verify-request.
+	sent := sendVerificationBestEffort(c.Request.Context(), sender, user)
+	c.JSON(200, gin.H{
+		"message":                 "User registered successfully",
+		"user_id":                 user.ID,
+		"verification_email_sent": sent,
+	})
 }
 
 func Login(c *gin.Context, db *gorm.DB) {

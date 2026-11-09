@@ -60,7 +60,7 @@ func GitHubLoginStart(c *gin.Context) {
 }
 
 // GitHubLoginCallback handles GitHub redirect
-func GitHubLoginCallback(c *gin.Context, db *gorm.DB) {
+func GitHubLoginCallback(c *gin.Context, db *gorm.DB, sender VerificationSender) {
 	conf, err := getGitHubOAuthConfig()
 	if err != nil {
 		c.JSON(500, gin.H{"error": "GitHub OAuth not configured", "details": err.Error()})
@@ -84,7 +84,7 @@ func GitHubLoginCallback(c *gin.Context, db *gorm.DB) {
 		return
 	}
 
-	ghUser, ghEmail, err := fetchGitHubUser(token.AccessToken)
+	ghUser, ghEmail, emailVerified, err := fetchGitHubUser(token.AccessToken)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "Failed to fetch GitHub user", "details": err.Error()})
 		return
@@ -97,10 +97,15 @@ func GitHubLoginCallback(c *gin.Context, db *gorm.DB) {
 		email = fmt.Sprintf("github_%d@users.noreply.github.local", ghUser.ID)
 	}
 
-	user, err := ensureUserFromOAuth(db, models.AuthProviderGitHub, fmt.Sprintf("%d", ghUser.ID), email, ghUser.Login, ghUser.Name)
+	// A placeholder address proves nothing, whatever GitHub said.
+	user, created, err := ensureUserFromOAuth(db, models.AuthProviderGitHub, fmt.Sprintf("%d", ghUser.ID), email,
+		emailVerified && ghEmail != "", ghUser.Login, ghUser.Name)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "Database error", "details": err.Error()})
 		return
+	}
+	if created && !user.Verified {
+		sendVerificationBestEffort(c.Request.Context(), sender, user)
 	}
 
 	// Generate our JWT token and set cookie
@@ -126,22 +131,23 @@ type gitHubEmail struct {
 	Verified bool   `json:"verified"`
 }
 
-func fetchGitHubUser(accessToken string) (*gitHubUser, string, error) {
+// fetchGitHubUser also reports whether GitHub vouches for the returned email.
+func fetchGitHubUser(accessToken string) (*gitHubUser, string, bool, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
 	req, _ := http.NewRequest("GET", "https://api.github.com/user", nil)
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return nil, "", fmt.Errorf("unexpected status: %d", resp.StatusCode)
+		return nil, "", false, fmt.Errorf("unexpected status: %d", resp.StatusCode)
 	}
 	var u gitHubUser
 	if err := json.NewDecoder(resp.Body).Decode(&u); err != nil {
-		return nil, "", err
+		return nil, "", false, err
 	}
 
 	// Fetch emails
@@ -150,23 +156,23 @@ func fetchGitHubUser(accessToken string) (*gitHubUser, string, error) {
 	req2.Header.Set("Accept", "application/vnd.github+json")
 	resp2, err := client.Do(req2)
 	if err != nil {
-		return &u, "", nil // Ignore email error
+		return &u, "", false, nil // Ignore email error
 	}
 	defer resp2.Body.Close()
 	if resp2.StatusCode != 200 {
-		return &u, "", nil
+		return &u, "", false, nil
 	}
 	var emails []gitHubEmail
 	if err := json.NewDecoder(resp2.Body).Decode(&emails); err == nil {
 		for _, e := range emails {
 			if e.Primary && e.Verified && e.Email != "" {
-				return &u, e.Email, nil
+				return &u, e.Email, true, nil
 			}
 		}
 		// fallback first
 		if len(emails) > 0 && emails[0].Email != "" {
-			return &u, emails[0].Email, nil
+			return &u, emails[0].Email, emails[0].Verified, nil
 		}
 	}
-	return &u, "", nil
+	return &u, "", false, nil
 }

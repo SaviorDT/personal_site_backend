@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strconv"
 	"strings"
@@ -64,26 +65,36 @@ func finalizeLoginResponse(c *gin.Context, redirectBack string, user models.User
 	c.JSON(200, gin.H{"message": message, "user_id": user.ID, "role": user.Role, "nickname": user.Nickname})
 }
 
-// ensureUserFromOAuth finds or creates a user from provider + providerID
-func ensureUserFromOAuth(db *gorm.DB, provider models.AuthProvider, providerID, email string, nicknameCandidates ...string) (models.User, error) {
-	var user models.User
-	if err := db.Where("provider = ? AND identifier = ?", provider, providerID).First(&user).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			user = models.User{
-				Nickname:   fallbackNickname(nicknameCandidates...),
-				Role:       models.RoleUser,
-				Provider:   provider,
-				Email:      email,
-				Identifier: providerID,
+// ensureUserFromOAuth finds or creates a user from provider + providerID.
+// verified says whether the provider vouches for the email. A new user starts
+// with that value, and an existing unverified user is upgraded when the
+// provider now vouches; a user is never downgraded. created reports a new user.
+func ensureUserFromOAuth(db *gorm.DB, provider models.AuthProvider, providerID, email string, verified bool, nicknameCandidates ...string) (user models.User, created bool, err error) {
+	err = db.Where("provider = ? AND identifier = ?", provider, providerID).First(&user).Error
+	if err == nil {
+		if verified && !user.Verified {
+			if err := db.Model(&user).Update("verified", true).Error; err != nil {
+				return models.User{}, false, err
 			}
-			if err := db.Create(&user).Error; err != nil {
-				return models.User{}, err
-			}
-		} else {
-			return models.User{}, err
 		}
+		return user, false, nil
 	}
-	return user, nil
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return models.User{}, false, err
+	}
+
+	user = models.User{
+		Nickname:   fallbackNickname(nicknameCandidates...),
+		Role:       models.RoleUser,
+		Provider:   provider,
+		Email:      email,
+		Identifier: providerID,
+		Verified:   verified,
+	}
+	if err := db.Create(&user).Error; err != nil {
+		return models.User{}, false, err
+	}
+	return user, true, nil
 }
 
 // computeRedirectURL builds an absolute callback URL based on the current request's scheme/host and a router path

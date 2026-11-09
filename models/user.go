@@ -48,6 +48,9 @@ type User struct {
 	Provider   AuthProvider      `gorm:"size:16;not null;index:,unique,composite:uni_provider_email"`
 	Email      string            `gorm:"size:128;not null;index:,unique,composite:uni_provider_email"`
 	Identifier string            `gorm:"size:256;not null;index"` // hashed password, or provider id
+	// Verified means ownership of Email has been proven. See docs/adr/0001-verify-email-on-get.md
+	// before using it as a trust anchor.
+	Verified bool `gorm:"not null;default:false"`
 }
 
 func (u *User) BeforeSave(tx *gorm.DB) (err error) {

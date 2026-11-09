@@ -51,5 +51,11 @@ func ValidateToken(tokenString string) (*jwt.Token, error) {
 		return nil, fmt.Errorf("token is invalid")
 	}
 
+	// A token minted for another purpose (e.g. email verification) shares our
+	// signing key, so it must never pass as a login.
+	if claims, ok := token.Claims.(*schemas.TokenClaims); !ok || claims.Purpose != "" {
+		return nil, fmt.Errorf("token is not a login token")
+	}
+
 	return token, nil
 }

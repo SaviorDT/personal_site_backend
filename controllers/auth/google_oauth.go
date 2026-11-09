@@ -60,7 +60,7 @@ func GoogleLoginStart(c *gin.Context) {
 }
 
 // GoogleLoginCallback handles Google redirect
-func GoogleLoginCallback(c *gin.Context, db *gorm.DB) {
+func GoogleLoginCallback(c *gin.Context, db *gorm.DB, sender VerificationSender) {
 	conf, err := getGoogleOAuthConfig()
 	if err != nil {
 		c.JSON(500, gin.H{"error": "Google OAuth not configured", "details": err.Error()})
@@ -93,10 +93,16 @@ func GoogleLoginCallback(c *gin.Context, db *gorm.DB) {
 		email = fmt.Sprintf("google_%s@users.noreply.google.local", gu.Sub)
 	}
 
-	user, err := ensureUserFromOAuth(db, models.AuthProviderGoogle, gu.Sub, email, gu.Name)
+	// Google may report an unverified address (e.g. a Workspace custom domain).
+	// Such users may log in, but start unverified and get a Verification Email.
+	user, created, err := ensureUserFromOAuth(db, models.AuthProviderGoogle, gu.Sub, email,
+		gu.EmailVerified && gu.Email != "", gu.Name)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "Database error", "details": err.Error(), "user": gu})
 		return
+	}
+	if created && !user.Verified {
+		sendVerificationBestEffort(c.Request.Context(), sender, user)
 	}
 
 	// Generate JWT and set cookie

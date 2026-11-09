@@ -1,6 +1,8 @@
 package integration
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"personal_site/database"
@@ -9,10 +11,24 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/resend/resend-go/v4"
 	"github.com/stretchr/testify/assert"
 )
 
 var router *gin.Engine
+
+// noMail swallows outgoing mail: tests must never reach Resend.
+type noMail struct{}
+
+func (noMail) GetReceivedEmail(context.Context, string) (*resend.ReceivedEmail, error) {
+	return nil, errors.New("not used")
+}
+
+func (noMail) GetReceivedAttachment(context.Context, string, string) (*resend.EmailAttachment, error) {
+	return nil, errors.New("not used")
+}
+
+func (noMail) SendEmail(context.Context, *resend.SendEmailRequest, string) error { return nil }
 
 func setup(t *testing.T) {
 	t.Setenv("DATABASE_DSN", ":memory:")
@@ -25,7 +41,7 @@ func setup(t *testing.T) {
 	}
 
 	router = gin.Default()
-	routers.RegisterRouters(router, db)
+	routers.RegisterRoutersWithMailClient(router, db, noMail{})
 }
 
 func TestAuth(t *testing.T) {

@@ -3,7 +3,7 @@
 ## Authentication APIs
 
 ### POST /auth/register
-**Description**: Register a new user account
+**Description**: Register a new user account. A Verification Email is sent to the address (see `GET /auth/verify`); the account is created as unverified.
 
 **Request Body**:
 ```json
@@ -23,9 +23,11 @@
 ```json
 {
   "message": "User registered successfully",
-  "user_id": 1
+  "user_id": 1,
+  "verification_email_sent": true
 }
 ```
+`verification_email_sent` is `false` when the email could not be sent. Registration still succeeds; the user can ask again with `GET /auth/verify-request`.
 
 **Error Responses**:
 - `400 Bad Request`: Invalid input data
@@ -169,6 +171,52 @@
   }
   ```
 
+### GET /auth/verify
+**Description**: The target of the Verification Link in a Verification Email. Marks the user as verified, then redirects the browser to the frontend page configured in `FRONTEND_VERIFY_REDIRECT`. It does **not** use the login cookie; the token in the link is the credential. The link works for `VERIFY_TOKEN_EXPIRATION` (default 1 hour) and only for verifying an email: it can never be used to log in.
+
+**Query Parameters**:
+- `token` (string, required): the token from the link
+
+**Responses**:
+- `302 Found`: redirect to `FRONTEND_VERIFY_REDIRECT` with query parameters:
+  - `verified=success` (also when the user was already verified)
+  - `verified=failed&reason=expired`: the link is older than its validity period
+  - `verified=failed&reason=invalid`: the token is missing, malformed, forged, or not a verification token
+  - `verified=failed&reason=not_found`: the user no longer exists
+- `500 Internal Server Error`: database error
+- `503 Service Unavailable`: `FRONTEND_VERIFY_REDIRECT` is not configured (nothing is changed)
+
+**Notes**:
+- The redirect target is fixed in config; it is never taken from the request.
+- This is a plain `GET` that takes effect immediately, so a mail scanner that pre-fetches links can verify an account its owner never clicked. Do not use `verified` as a trust anchor (account linking, password reset, ...) until this becomes a two-step flow. See `docs/adr/0001-verify-email-on-get.md`.
+
+---
+
+### GET /auth/verify-request
+**Description**: Sends the logged-in user a new Verification Email, to their own address. Requires authentication (cookie).
+
+**Success Response (200)**:
+```json
+{ "message": "Verification email sent" }
+```
+or, if the user is already verified (nothing is sent):
+```json
+{ "message": "Email already verified" }
+```
+
+**Error Responses**:
+- `400 Bad Request`: the account has no real email address (a provider hid it), so nothing can be delivered
+- `401 Unauthorized`: not logged in
+- `404 Not Found`: the user no longer exists
+- `502 Bad Gateway`: the mail service failed to send
+- `503 Service Unavailable`: `VERIFY_FROM` is not configured
+
+**Notes**:
+- Repeated requests within the same 5-minute window send the same email (same idempotency key), so a double click does not send two.
+- Rate limiting relies on the Nginx reverse proxy; the backend does not limit this endpoint.
+
+---
+
 ### GET /auth/login-github
 Description: Start GitHub OAuth login flow. Optionally accept a `redirect` query param to indicate where the browser should be redirected after a successful login.
 
@@ -249,6 +297,8 @@ Error Responses:
 - `401 Unauthorized`: Code exchange failed
 - `500 Internal Server Error`: OAuth not configured, DB or token errors
 
+Verification: a Google user starts verified only if Google reports the email as verified. Otherwise the user can still log in but starts unverified, and a Verification Email is sent once, when the account is created. An existing unverified user becomes verified at a later login if the provider then vouches for the email; a verified user is never downgraded. The same rule applies to GitHub (only the primary verified email counts), and accounts with only a placeholder address are never mailed.
+
 ---
 
 ## Authentication Flow
@@ -257,6 +307,7 @@ Error Responses:
 2. **Login**: Authenticate using `/auth/login` and you don't need to manage any thing about session. Or use `/auth/login-{3rd-platform}` to use OAuth login.
 3. **Access Protected Resources**: token will saved in http only cookie
 4. **Change Password**: Use `/auth/change-password` with valid authentication
+5. **Verify Email**: Password accounts start unverified and get a Verification Email on register. Opening its link (`GET /auth/verify`) verifies the account; `GET /auth/verify-request` sends a new email. Third-party accounts are verified when the provider vouches for the email.
 
 ---
 

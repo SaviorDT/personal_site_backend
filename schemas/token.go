@@ -12,6 +12,19 @@ import (
 type TokenClaims struct {
 	jwt.RegisteredClaims
 	Payload TokenPayload `json:"payload"`
+	// Purpose is empty for login tokens. Tokens made for another job (e.g.
+	// email verification) set it, so they can never be accepted as a login.
+	Purpose string `json:"purpose,omitempty"`
+}
+
+// VerifyEmailPurpose marks a token that may only be used to verify an email address.
+const VerifyEmailPurpose = "verify_email"
+
+// VerifyEmailClaims is the body of a Verification Link token. It carries only
+// the user id (as Subject): no role or nickname, so it grants nothing by itself.
+type VerifyEmailClaims struct {
+	jwt.RegisteredClaims
+	Purpose string `json:"purpose"`
 }
 
 type TokenPayload struct {

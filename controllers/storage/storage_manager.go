@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"path"
 	"path/filepath"
 	"sync"
 	"time"
@@ -40,7 +41,6 @@ type fileKey struct {
 // StorageManager manages chunked file uploads to the filesystem.
 // All public methods are safe for concurrent use by multiple goroutines.
 type StorageManager struct {
-	fs fileSystem
 	mu            sync.RWMutex
 	uploadingFiles map[fileKey]*uploadMeta
 }
@@ -49,7 +49,6 @@ var DefaultStorageManager = newStorageManager()
 
 func newStorageManager() *StorageManager {
 	return &StorageManager{
-		fs: defaultFS{},
 		uploadingFiles: make(map[fileKey]*uploadMeta),
 	}
 }
@@ -58,30 +57,21 @@ func newStorageManager() *StorageManager {
 // bytes. Calling it again for the same userID/path mints a new session ID
 // and invalidates the old one.
 func (m *StorageManager) CreateFile(userID uint, path string, size uint64) (string, error) {
+	path, err := normalizeEntryPath(path)
+	if err != nil {
+		return "", err
+	}
+
 	// Create the meta sentinel file first so that incomplete uploads can be
 	// detected even if the process restarts before the data file is ready.
-	metaPath, err := getFilePath(userID, path, MetadataFile)
-	if err != nil {
-		return "", fmt.Errorf("failed to get meta file path: %w", err)
-	}
-	if err := mkDirIfNotExists(filepath.Dir(metaPath)); err != nil {
-		return "", fmt.Errorf("failed to create meta directory: %w", err)
-	}
-	metaFile, err := m.fs.Create(metaPath)
+	metaFile, err := createInSpace(userID, path, MetadataFile)
 	if err != nil {
 		return "", fmt.Errorf("failed to create meta file: %w", err)
 	}
 	metaFile.Close()
 
 	// Pre-allocate the data file.
-	dataPath, err := getFilePath(userID, path, NormalFile)
-	if err != nil {
-		return "", fmt.Errorf("failed to get data file path: %w", err)
-	}
-	if err := mkDirIfNotExists(filepath.Dir(dataPath)); err != nil {
-		return "", fmt.Errorf("failed to create data directory: %w", err)
-	}
-	dataFile, err := m.fs.Create(dataPath)
+	dataFile, err := createInSpace(userID, path, NormalFile)
 	if err != nil {
 		return "", fmt.Errorf("failed to create data file: %w", err)
 	}
@@ -109,6 +99,11 @@ func (m *StorageManager) CreateFile(userID uint, path string, size uint64) (stri
 // Concurrent, non-overlapping writes are safe (pwrite semantics via WriteAt).
 // Returns true if this call completed the upload.
 func (m *StorageManager) WriteFile(userID uint, path string, sessionID string, offset uint64, r io.Reader) (bool, error) {
+	path, err := normalizeEntryPath(path)
+	if err != nil {
+		return false, err
+	}
+
 	meta, ok := m.getUploadMeta(userID, path)
 	if !ok {
 		return false, fmt.Errorf("%w: userID %d path %s", ErrSessionNotFound, userID, path)
@@ -117,12 +112,13 @@ func (m *StorageManager) WriteFile(userID uint, path string, sessionID string, o
 		return false, fmt.Errorf("%w: userID %d path %s", ErrInvalidSession, userID, path)
 	}
 
-	dataPath, err := getFilePath(userID, path, NormalFile)
+	space, err := openSpace(userID, NormalFile)
 	if err != nil {
-		return false, fmt.Errorf("failed to get data file path: %w", err)
+		return false, fmt.Errorf("failed to open storage space: %w", err)
 	}
+	defer space.Close()
 
-	f, err := m.fs.OpenFile(dataPath, os.O_WRONLY, 0644)
+	f, err := space.OpenFile(path, os.O_WRONLY, 0644)
 	if err != nil {
 		return false, fmt.Errorf("failed to open file for writing: %w", err)
 	}
@@ -148,12 +144,21 @@ func (m *StorageManager) WriteFile(userID uint, path string, sessionID string, o
 // HasActiveSession reports whether there is an in-progress upload for the
 // given userID/path.
 func (m *StorageManager) HasActiveSession(userID uint, path string) bool {
+	path, err := normalizePath(path)
+	if err != nil {
+		return false
+	}
 	_, ok := m.getUploadMeta(userID, path)
 	return ok
 }
 
 // CancelUpload aborts an in-progress upload started with sessionID.
 func (m *StorageManager) CancelUpload(userID uint, path string, sessionID string) error {
+	path, err := normalizeEntryPath(path)
+	if err != nil {
+		return err
+	}
+
 	meta, ok := m.getUploadMeta(userID, path)
 	if !ok {
 		return fmt.Errorf("%w: userID %d path %s", ErrSessionNotFound, userID, path)
@@ -198,11 +203,7 @@ func (m *StorageManager) finishUpload(userID uint, path string) error {
 	delete(m.uploadingFiles, key)
 	m.mu.Unlock()
 
-	metaPath, err := getFilePath(userID, path, MetadataFile)
-	if err != nil {
-		return fmt.Errorf("failed to get meta file path: %w", err)
-	}
-	if err := m.fs.Remove(metaPath); err != nil && !os.IsNotExist(err) {
+	if err := removeFromSpace(userID, path, MetadataFile); err != nil {
 		return fmt.Errorf("failed to remove meta file: %w", err)
 	}
 
@@ -218,22 +219,39 @@ func (m *StorageManager) purgeSession(userID uint, path string) error {
 	delete(m.uploadingFiles, key)
 	m.mu.Unlock()
 
-	metaPath, err := getFilePath(userID, path, MetadataFile)
-	if err != nil {
-		return fmt.Errorf("failed to get meta file path: %w", err)
-	}
-	if err := m.fs.Remove(metaPath); err != nil && !os.IsNotExist(err) {
+	if err := removeFromSpace(userID, path, MetadataFile); err != nil {
 		return fmt.Errorf("failed to remove meta file: %w", err)
 	}
-
-	dataPath, err := getFilePath(userID, path, NormalFile)
-	if err != nil {
-		return fmt.Errorf("failed to get data file path: %w", err)
-	}
-	if err := m.fs.Remove(dataPath); err != nil && !os.IsNotExist(err) {
+	if err := removeFromSpace(userID, path, NormalFile); err != nil {
 		return fmt.Errorf("failed to remove data file: %w", err)
 	}
 
+	return nil
+}
+
+func createInSpace(userID uint, filePath string, fileType FileType) (*os.File, error) {
+	space, err := openSpace(userID, fileType)
+	if err != nil {
+		return nil, err
+	}
+	defer space.Close()
+
+	if err := mkDirIfNotExists(space, path.Dir(filePath)); err != nil {
+		return nil, err
+	}
+	return space.Create(filePath)
+}
+
+func removeFromSpace(userID uint, filePath string, fileType FileType) error {
+	space, err := openSpace(userID, fileType)
+	if err != nil {
+		return err
+	}
+	defer space.Close()
+
+	if err := space.Remove(filePath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	return nil
 }
 

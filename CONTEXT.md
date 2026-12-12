@@ -1,6 +1,6 @@
 # Personal Site Backend
 
-A backend for a personal website. This glossary covers the mail domain, where the site receives and (later) sends email through Resend.
+A backend for a personal website. This glossary covers mail, where the site receives and (later) sends email through Resend, accounts, and file storage.
 
 ## Language
 
@@ -29,3 +29,13 @@ _Avoid_: Confirmation email, activation email
 **Verification Link**:
 A short-lived link in a Verification Email that, when opened, makes its User Verified. It proves nothing else and cannot be used to log in.
 _Avoid_: Confirm link, magic link
+
+## Storage
+
+**Storage Space**:
+The set of files and folders one User can reach. Everyone who is not logged in shares a single Storage Space.
+_Avoid_: Home directory, bucket
+
+**Share Code**:
+A credential that lets anyone read one file or folder in a Storage Space, and nothing outside it.
+_Avoid_: Share link, invite code

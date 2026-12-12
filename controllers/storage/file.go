@@ -21,18 +21,23 @@ func GetFile(c *gin.Context) {
 	filePath := c.Param("file_path")
 	userID := utils.GetUserID(c)
 
-	if DefaultStorageManager.HasActiveSession(userID, filePath) {
+	rel, err := normalizePath(filePath)
+	if err != nil {
+		c.JSON(400, gin.H{"error": "Invalid path"})
+		return
+	}
+	if DefaultStorageManager.HasActiveSession(userID, rel) {
 		c.JSON(423, gin.H{"error": "File has an upload in progress"})
 		return
 	}
-
-	fullPath, err := convertToStoragePath(filePath, c)
+	space, err := openCallerSpace(c)
 	if err != nil {
-		c.JSON(400, gin.H{"error": "Cannot get file"})
+		c.JSON(500, gin.H{"error": "Cannot get file"})
 		return
 	}
+	defer space.Close()
 
-	c.File(fullPath)
+	serveFile(c, space, rel)
 }
 
 func DeleteFile(c *gin.Context) {
@@ -48,18 +53,23 @@ func DeleteFile(c *gin.Context) {
 		return
 	}
 
-	if DefaultStorageManager.HasActiveSession(userID, filePath) {
+	rel, err := normalizeEntryPath(filePath)
+	if err != nil {
+		c.JSON(400, gin.H{"error": "Invalid path"})
+		return
+	}
+	if DefaultStorageManager.HasActiveSession(userID, rel) {
 		c.JSON(423, gin.H{"error": "File has an upload in progress"})
 		return
 	}
-
-	fullPath, err := convertToStoragePath(filePath, c)
+	space, err := openCallerSpace(c)
 	if err != nil {
-		c.JSON(400, gin.H{"error": "Cannot delete file"})
+		c.JSON(500, gin.H{"error": "Failed to delete file"})
 		return
 	}
+	defer space.Close()
 
-	if err := remove(fullPath); err != nil {
+	if err := space.Remove(rel); err != nil {
 		c.JSON(500, gin.H{"error": "Failed to delete file"})
 		return
 	}
@@ -80,7 +90,7 @@ func UploadFile(c *gin.Context) {
 
 	sessionID, err := DefaultStorageManager.CreateFile(userID, filePath, req.Size)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "Failed to create upload session"})
+		writeSessionError(c, err, "Failed to create upload session")
 		return
 	}
 
@@ -123,16 +133,21 @@ func UpdateFile(c *gin.Context) {
 	filePath := c.Param("file_path")
 	userID := utils.GetUserID(c)
 
-	if DefaultStorageManager.HasActiveSession(userID, filePath) {
+	rel, err := normalizePath(filePath)
+	if err != nil {
+		c.JSON(400, gin.H{"error": "Invalid path"})
+		return
+	}
+	if DefaultStorageManager.HasActiveSession(userID, rel) {
 		c.JSON(423, gin.H{"error": "File has an upload in progress"})
 		return
 	}
-
-	fullPath, err := convertToStoragePath(filePath, c)
+	space, err := openCallerSpace(c)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "Failed to update file"})
 		return
 	}
+	defer space.Close()
 
 	updateReq := updateFileRequest{}
 	if err := c.ShouldBindJSON(&updateReq); err != nil {
@@ -142,17 +157,16 @@ func UpdateFile(c *gin.Context) {
 
 	newFilePath := updateReq.Path
 	if newFilePath != "" {
-		if DefaultStorageManager.HasActiveSession(userID, newFilePath) {
-			c.JSON(423, gin.H{"error": "Destination file has an upload in progress"})
-			return
-		}
-
-		newFullPath, err := convertToStoragePath(newFilePath, c)
-		if err != nil {
+		newRel, err := normalizeEntryPath(newFilePath)
+		if err != nil || rel == spaceRootPath {
 			c.JSON(400, gin.H{"error": "Invalid new file path"})
 			return
 		}
-		if err := move(fullPath, newFullPath); err != nil {
+		if DefaultStorageManager.HasActiveSession(userID, newRel) {
+			c.JSON(423, gin.H{"error": "Destination file has an upload in progress"})
+			return
+		}
+		if err := move(space, rel, newRel); err != nil {
 			c.JSON(500, gin.H{"error": "Failed to move file"})
 			return
 		}
@@ -163,6 +177,8 @@ func UpdateFile(c *gin.Context) {
 
 func writeSessionError(c *gin.Context, err error, fallbackMessage string) {
 	switch {
+	case errors.Is(err, errInvalidPath):
+		c.JSON(400, gin.H{"error": "Invalid path"})
 	case errors.Is(err, ErrInvalidSession):
 		c.JSON(403, gin.H{"error": "Invalid or expired session_id"})
 	case errors.Is(err, ErrSessionNotFound):

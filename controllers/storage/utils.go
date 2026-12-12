@@ -1,64 +1,57 @@
 package storage
 
 import (
+	"errors"
 	"fmt"
-	"io"
+	"io/fs"
 	"mime"
-	"mime/multipart"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"personal_site/controllers/utils"
+	"slices"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
 
-// mkDirIfNotExists 創建目錄（如果不存在）
-// 參數 dir 應該是相對於專案根目錄的路徑
-// 例如: "storage/uploads", "tmp/cache", "logs" 等
-// 函式會自動將相對路徑轉換為基於專案根目錄的絕對路徑
-func mkDirIfNotExists(folderPath string) error {
-	// 檢查目錄是否存在
-	if _, err := os.Stat(folderPath); os.IsNotExist(err) {
-		// 創建目錄，包括所有必要的父目錄
-		err = os.MkdirAll(folderPath, os.ModePerm)
-		if err != nil {
-			return err
-		}
+func mkDirIfNotExists(root *os.Root, folderPath string) error {
+	if _, err := root.Stat(folderPath); !errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
-	return nil
+	return root.MkdirAll(folderPath, os.ModePerm)
 }
 
-func getFolderContent(folderPath string) ([]map[string]any, error) {
+func getFolderContent(root *os.Root, folderPath string) ([]map[string]any, error) {
 	folderContent := make([]map[string]any, 0)
 
-	// 獲取目錄內容
-	contents, err := os.ReadDir(folderPath)
+	dir, err := root.Open(folderPath)
 	if err != nil {
 		return nil, err
 	}
+	defer dir.Close()
+	contents, err := dir.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(contents, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 
-	// 將目錄內容轉換為 map 格式
 	for _, entry := range contents {
-		entryInfo, err := entry.Info()
+		entryPath := path.Join(folderPath, entry.Name())
 
 		var size int64
-		if err == nil {
+		if entryInfo, err := root.Lstat(entryPath); err == nil {
 			size = entryInfo.Size()
-		} else {
-			size = 0
 		}
 
-		// 決定 MIME 類型
 		var mimeType string
 		if entry.IsDir() {
 			mimeType = "inode/directory"
 		} else {
-			// 先用副檔名判斷
 			mimeType = mime.TypeByExtension(filepath.Ext(entry.Name()))
 			if mimeType == "" {
-				// 再以內容嗅探
-				f, err := os.Open(filepath.Join(folderPath, entry.Name()))
+				f, err := root.Open(entryPath)
 				if err == nil {
 					buf := make([]byte, 512)
 					n, _ := f.Read(buf)
@@ -85,79 +78,37 @@ func getFolderContent(folderPath string) ([]map[string]any, error) {
 	return folderContent, nil
 }
 
-func move(oldPath, newPath string) error {
-	// 檢查目錄是否存在
-	if _, err := os.Stat(oldPath); err != nil {
+func serveFile(c *gin.Context, root *os.Root, filePath string) {
+	f, err := root.Open(filePath)
+	if err != nil {
+		http.NotFound(c.Writer, c.Request)
+		return
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil || info.IsDir() {
+		http.NotFound(c.Writer, c.Request)
+		return
+	}
+
+	http.ServeContent(c.Writer, c.Request, info.Name(), info.ModTime(), f)
+}
+
+func move(root *os.Root, oldPath, newPath string) error {
+	if _, err := root.Stat(oldPath); err != nil {
 		return err
 	}
 
-	if _, err := os.Stat(newPath); err == nil {
+	if _, err := root.Stat(newPath); err == nil {
 		return fmt.Errorf("destination directory already exists: %s", newPath)
 	}
 
-	// 移動目錄
-	err := os.Rename(oldPath, newPath)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return root.Rename(oldPath, newPath)
 }
 
-func rmdir(folderPath string) error {
-	// 刪除目錄及其內容
-	return os.RemoveAll(folderPath)
-}
-
-func remove(filePath string) error {
-	// 刪除檔案
-	return os.Remove(filePath)
-}
-
-func writeMultipartFile(filePath string, file multipart.File) error {
-	out, err := os.Create(filePath)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	_, err = io.Copy(out, file)
-	if err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func convertToStoragePath(path string, c *gin.Context) (string, error) {
-	userID := utils.GetUserID(c)
-	return getFilePath(userID, path, NormalFile)
-}
-
-type FileType uint8
-
-const (
-	NormalFile FileType = iota
-	MetadataFile
-)
-
-func getFilePath(userID uint, path string, fileType FileType) (string, error) {
-	storageRoot, err := GetStorageRoot()
-	if err != nil {
-		return "", err
-	}
-
-	var subPath string
-	switch fileType {
-	case NormalFile:
-		subPath = filepath.Join("data", fmt.Sprintf("%d", userID), path)
-	case MetadataFile:
-		subPath = filepath.Join("meta", fmt.Sprintf("%d", userID), path)
-	default:
-		return "", fmt.Errorf("unknown file type: %d", fileType)
-	}
-
-	return filepath.Join(storageRoot, subPath), nil
+func openCallerSpace(c *gin.Context) (*os.Root, error) {
+	return openSpace(utils.GetUserID(c), NormalFile)
 }
 
 // storageRootOverride lets tests redirect the storage root to a temp dir.

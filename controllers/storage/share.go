@@ -7,9 +7,8 @@ import (
 	"math/big"
 	"net/http"
 	"os"
-	"path/filepath"
+	"path"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -33,15 +32,19 @@ const (
 // endpoint). Whether it's a file or a folder share is auto-detected from
 // disk, never taken from the caller.
 func CreateShareCode(c *gin.Context, db *gorm.DB) {
-	path := c.Param("file_or_folder_path")
-
-	fullPath, err := convertToStoragePath(path, c)
+	sharePath, err := normalizePath(c.Param("file_or_folder_path"))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid path"})
 		return
 	}
+	space, err := openCallerSpace(c)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create share code"})
+		return
+	}
+	defer space.Close()
 
-	info, err := os.Stat(fullPath)
+	info, err := space.Stat(sharePath)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Path not found"})
 		return
@@ -73,7 +76,7 @@ func CreateShareCode(c *gin.Context, db *gorm.DB) {
 	share := models.ShareCode{
 		Code:      code,
 		OwnerID:   ownerID,
-		Path:      strings.TrimPrefix(path, "/"),
+		Path:      sharePath,
 		Type:      shareType,
 		ExpiresAt: time.Now().Add(expiresIn),
 	}
@@ -178,23 +181,19 @@ func shareOwnerID(share *models.ShareCode) uint {
 	return *share.OwnerID
 }
 
-// sharedRootPath resolves the on-disk path that a share code's Path points
-// at, i.e. the virtual "root" that share_folder's *file_path/*folder_path
-// are resolved against.
-func sharedRootPath(share *models.ShareCode) (string, error) {
-	return getFilePath(shareOwnerID(share), share.Path, NormalFile)
-}
-
-// isWithinRoot reports whether target is root itself or lexically nested
-// inside it, blocking a *file_path/*folder_path containing ".." from
-// escaping the folder that was actually shared.
-func isWithinRoot(root, target string) bool {
-	root = filepath.Clean(root)
-	target = filepath.Clean(target)
-	if target == root {
-		return true
+// The stored path is checked again: records outlive the code that wrote them.
+func openShareOwnerSpace(c *gin.Context, share *models.ShareCode) (*os.Root, string, bool) {
+	sharePath, err := normalizePath(share.Path)
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid path"})
+		return nil, "", false
 	}
-	return strings.HasPrefix(target, root+string(os.PathSeparator))
+	space, err := openSpace(shareOwnerID(share), NormalFile)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to resolve share"})
+		return nil, "", false
+	}
+	return space, sharePath, true
 }
 
 // GetSharedFile serves the file a "file" share code points at. Public, no
@@ -208,26 +207,24 @@ func GetSharedFile(c *gin.Context, db *gorm.DB) {
 		return
 	}
 
-	if DefaultStorageManager.HasActiveSession(shareOwnerID(share), share.Path) {
+	space, sharePath, ok := openShareOwnerSpace(c, share)
+	if !ok {
+		return
+	}
+	defer space.Close()
+
+	if DefaultStorageManager.HasActiveSession(shareOwnerID(share), sharePath) {
 		c.JSON(http.StatusLocked, gin.H{"error": "File has an upload in progress"})
 		return
 	}
 
-	fullPath, err := sharedRootPath(share)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to resolve shared file"})
-		return
-	}
-
-	c.File(fullPath)
+	serveFile(c, space, sharePath)
 }
 
-// GetSharedFolderFile serves a file nested inside a "folder" share code,
-// with the share's Path acting as the root that *file_path is resolved
-// against. Public, no authentication required.
+// GetSharedFolderFile serves a file nested inside a "folder" share code.
+// Public, no authentication required.
 func GetSharedFolderFile(c *gin.Context, db *gorm.DB) {
 	code := c.Param("share_code")
-	subPath := c.Param("file_path")
 
 	share, status, errMsg := loadValidShare(db, code, models.ShareTypeFolder)
 	if share == nil {
@@ -235,33 +232,37 @@ func GetSharedFolderFile(c *gin.Context, db *gorm.DB) {
 		return
 	}
 
-	root, err := sharedRootPath(share)
+	subPath, err := normalizePath(c.Param("file_path"))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to resolve shared folder"})
-		return
-	}
-
-	fullPath := filepath.Join(root, subPath)
-	if !isWithinRoot(root, fullPath) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid file path"})
 		return
 	}
 
-	relPath := filepath.Join(share.Path, subPath)
-	if DefaultStorageManager.HasActiveSession(shareOwnerID(share), relPath) {
+	space, sharePath, ok := openShareOwnerSpace(c, share)
+	if !ok {
+		return
+	}
+	defer space.Close()
+
+	if DefaultStorageManager.HasActiveSession(shareOwnerID(share), path.Join(sharePath, subPath)) {
 		c.JSON(http.StatusLocked, gin.H{"error": "File has an upload in progress"})
 		return
 	}
 
-	c.File(fullPath)
+	folder, err := space.OpenRoot(sharePath)
+	if err != nil {
+		http.NotFound(c.Writer, c.Request)
+		return
+	}
+	defer folder.Close()
+
+	serveFile(c, folder, subPath)
 }
 
-// GetSharedFolderFolder lists the contents of a folder nested inside a
-// "folder" share code, with the share's Path acting as the root that
-// *folder_path is resolved against. Public, no authentication required.
+// GetSharedFolderFolder lists a folder nested inside a "folder" share code.
+// Public, no authentication required.
 func GetSharedFolderFolder(c *gin.Context, db *gorm.DB) {
 	code := c.Param("share_code")
-	subPath := c.Param("folder_path")
 
 	share, status, errMsg := loadValidShare(db, code, models.ShareTypeFolder)
 	if share == nil {
@@ -269,19 +270,26 @@ func GetSharedFolderFolder(c *gin.Context, db *gorm.DB) {
 		return
 	}
 
-	root, err := sharedRootPath(share)
+	subPath, err := normalizePath(c.Param("folder_path"))
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to resolve shared folder"})
-		return
-	}
-
-	fullPath := filepath.Join(root, subPath)
-	if !isWithinRoot(root, fullPath) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid folder path"})
 		return
 	}
 
-	folderContent, err := getFolderContent(fullPath)
+	space, sharePath, ok := openShareOwnerSpace(c, share)
+	if !ok {
+		return
+	}
+	defer space.Close()
+
+	folder, err := space.OpenRoot(sharePath)
+	if err != nil {
+		c.JSON(http.StatusOK, gin.H{})
+		return
+	}
+	defer folder.Close()
+
+	folderContent, err := getFolderContent(folder, subPath)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{})
 		return

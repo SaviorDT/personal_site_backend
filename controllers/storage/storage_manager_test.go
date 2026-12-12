@@ -47,7 +47,7 @@ func TestCreateFileThenWriteFileCompletesUpload(t *testing.T) {
 		t.Fatal("upload should be complete after all bytes are written")
 	}
 
-	dataPath, err := getFilePath(1, "video.mp4", NormalFile)
+	dataPath, err := storageFilePath(1, "video.mp4", NormalFile)
 	if err != nil {
 		t.Fatalf("getFilePath failed: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestCreateFileThenWriteFileCompletesUpload(t *testing.T) {
 		t.Fatalf("expected %q, got %q", "helloworld", string(content))
 	}
 
-	metaPath, err := getFilePath(1, "video.mp4", MetadataFile)
+	metaPath, err := storageFilePath(1, "video.mp4", MetadataFile)
 	if err != nil {
 		t.Fatalf("getFilePath failed: %v", err)
 	}
@@ -139,7 +139,7 @@ func TestCancelUpload(t *testing.T) {
 		t.Fatal("expected session to be gone after cancel")
 	}
 
-	dataPath, err := getFilePath(1, "file.txt", NormalFile)
+	dataPath, err := storageFilePath(1, "file.txt", NormalFile)
 	if err != nil {
 		t.Fatalf("getFilePath failed: %v", err)
 	}
@@ -235,4 +235,9 @@ func TestCleanupOrphanedUploadsNoMetaDir(t *testing.T) {
 	if err := cleanupOrphanedUploads(root); err != nil {
 		t.Fatalf("expected no error when meta/ doesn't exist yet, got: %v", err)
 	}
+}
+
+func storageFilePath(userID uint, relPath string, fileType FileType) (string, error) {
+	dir, err := spaceDir(userID, fileType)
+	return filepath.Join(dir, relPath), err
 }

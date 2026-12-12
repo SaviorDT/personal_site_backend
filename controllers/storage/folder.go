@@ -9,14 +9,19 @@ type updateFolderRequest struct {
 }
 
 func CreateFolder(c *gin.Context) {
-	folderPath, err := convertToStoragePath(c.Param("folder_path"), c)
+	folderPath, err := normalizePath(c.Param("folder_path"))
+	if err != nil {
+		c.JSON(400, gin.H{"error": "Invalid path"})
+		return
+	}
+	space, err := openCallerSpace(c)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "Failed to create directory"})
 		return
 	}
+	defer space.Close()
 
-	err = mkDirIfNotExists(folderPath)
-	if err != nil {
+	if err := mkDirIfNotExists(space, folderPath); err != nil {
 		c.JSON(500, gin.H{"error": "Failed to create directory"})
 		return
 	}
@@ -25,13 +30,19 @@ func CreateFolder(c *gin.Context) {
 }
 
 func ListFolder(c *gin.Context) {
-	folderPath, err := convertToStoragePath(c.Param("folder_path"), c)
+	folderPath, err := normalizePath(c.Param("folder_path"))
+	if err != nil {
+		c.JSON(400, gin.H{"error": "Invalid path"})
+		return
+	}
+	space, err := openCallerSpace(c)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "Failed to list folder contents"})
 		return
 	}
+	defer space.Close()
 
-	folderContent, err := getFolderContent(folderPath)
+	folderContent, err := getFolderContent(space, folderPath)
 	if err != nil {
 		c.JSON(200, gin.H{})
 		return
@@ -41,11 +52,17 @@ func ListFolder(c *gin.Context) {
 }
 
 func UpdateFolder(c *gin.Context) {
-	folderPath, err := convertToStoragePath(c.Param("folder_path"), c)
+	folderPath, err := normalizePath(c.Param("folder_path"))
+	if err != nil {
+		c.JSON(400, gin.H{"error": "Invalid path"})
+		return
+	}
+	space, err := openCallerSpace(c)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "Failed to update folder"})
 		return
 	}
+	defer space.Close()
 
 	updateReq := updateFolderRequest{}
 	if err := c.ShouldBindJSON(&updateReq); err != nil {
@@ -53,15 +70,13 @@ func UpdateFolder(c *gin.Context) {
 		return
 	}
 
-	newFolderPath := updateReq.Path
-	if newFolderPath != "" {
-		newFolderPath, err = convertToStoragePath(newFolderPath, c)
-		if err != nil {
+	if updateReq.Path != "" {
+		newFolderPath, err := normalizeEntryPath(updateReq.Path)
+		if err != nil || folderPath == spaceRootPath {
 			c.JSON(400, gin.H{"error": "Invalid new folder path"})
 			return
 		}
-		err := move(folderPath, newFolderPath)
-		if err != nil {
+		if err := move(space, folderPath, newFolderPath); err != nil {
 			c.JSON(500, gin.H{"error": "Failed to move folder"})
 			return
 		}
@@ -71,14 +86,19 @@ func UpdateFolder(c *gin.Context) {
 }
 
 func DeleteFolder(c *gin.Context) {
-	folderPath, err := convertToStoragePath(c.Param("folder_path"), c)
+	folderPath, err := normalizeEntryPath(c.Param("folder_path"))
+	if err != nil {
+		c.JSON(400, gin.H{"error": "Invalid path"})
+		return
+	}
+	space, err := openCallerSpace(c)
 	if err != nil {
 		c.JSON(500, gin.H{"error": "Failed to delete folder"})
 		return
 	}
+	defer space.Close()
 
-	err = rmdir(folderPath)
-	if err != nil {
+	if err := space.RemoveAll(folderPath); err != nil {
 		c.JSON(500, gin.H{"error": "Failed to delete folder"})
 		return
 	}

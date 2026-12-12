@@ -19,7 +19,7 @@ Every change must weigh these three. The default order when they conflict is sec
 2. **Maintainability**
    - Keep the existing layering (routers -> controllers -> models/database) and naming conventions; don't bypass layers. Routers only do routing and parameter binding; business logic lives in `controllers/`.
    - Wrap third-party services (e.g. Resend) behind an interface so they can be swapped or faked.
-   - Small, focused functions; clear names; comments explain *why*, not *what*.
+   - Write clean code: small, focused functions and clear names. Comment only what the code alone cannot tell a reader (a non-obvious reason, an ordering constraint, a security boundary), and keep it brief. No comments that restate a name or narrate steps, tests included.
    - Handle and propagate errors explicitly; no silent failures.
    - Add or update tests for behavior changes, and update `api_document.md` when endpoints change.
    - `tests/api` and `tests/integration` serve different purposes and neither is primary: pick the one that fits the change, or both. Tests must never call real external services; always use a fake (e.g. never actually send mail).

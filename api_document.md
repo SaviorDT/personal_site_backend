@@ -496,10 +496,10 @@ DELETE /storage/folder/documents/temp
 - `400 Bad Request`: Invalid file path
   ```json
   {
-    "error": "Cannot get file"
+    "error": "Invalid path"
   }
   ```
-- `404 Not Found`: File not found (served by web server)
+- `404 Not Found`: File not found, or the path is a folder (list folders with `GET /storage/folder/*folder_path`)
 - `423 Locked`: The file has an upload in progress (it exists on disk pre-allocated to its final size, but isn't fully written yet)
   ```json
   {
@@ -742,7 +742,7 @@ or, when cancelling with `session_id`:
 - `400 Bad Request`: Invalid file path
   ```json
   {
-    "error": "Cannot delete file"
+    "error": "Invalid path"
   }
   ```
 - `403 Forbidden`: `session_id` given but it doesn't match the active session (cancel only)
@@ -937,6 +937,8 @@ GET /storage/share_folder/aZ3kQ9mN1pXeT7cW/folder/sub
 - User have their own storage if they logged in and they share a storage with other users if they did not log in.
 - Folder and file names are case-sensitive
 - The `*folder_path` and `*file_path` parameters capture the entire path after `/folder/` or `/file/`
+- **Path rules** (every storage and share endpoint, including the `path` field of `PATCH` bodies): paths are relative to your own storage and are normalised first, so `a/../b`, `a//b` and `b` name the same thing. A path that leads outside your storage (or, for a folder share, outside the shared folder) is rejected with `400 Bad Request`; symbolic links cannot be used to leave it either.
+- The root of a storage cannot be deleted, renamed, moved onto, or uploaded to (`400 Bad Request`).
 - A file upload is a two-step, resumable process: `POST` starts a session and returns a `session_id`, then one or more `PUT` calls (in any order, and safely in parallel, as long as byte ranges don't overlap) send the actual bytes at chosen offsets. The server reports `"status": "completed"` on the `PUT` call that supplies the last missing byte range — there is no separate "finalize" call.
 - While a file has an upload in progress, `GET`/`PATCH`/plain `DELETE` on that same path are rejected with `423 Locked`, since the underlying file is already pre-allocated to its final size but not yet fully written.
 - An upload session that receives no `PUT` for over an hour is treated as abandoned and purged automatically (its pre-allocated file and session are removed); to give something up sooner, cancel it explicitly via `DELETE ...?session_id=...`.

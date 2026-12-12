@@ -52,7 +52,7 @@ func setupShareTestServer(t *testing.T) (*gin.Engine, *gorm.DB) {
 
 func writeStorageFile(t *testing.T, relPath, content string) {
 	t.Helper()
-	fullPath, err := getFilePath(0, relPath, NormalFile)
+	fullPath, err := storageFilePath(0, relPath, NormalFile)
 	require.NoError(t, err)
 	require.NoError(t, os.MkdirAll(filepath.Dir(fullPath), os.ModePerm))
 	require.NoError(t, os.WriteFile(fullPath, []byte(content), 0644))
@@ -257,7 +257,7 @@ func TestSharedFolderPathTraversalBlocked(t *testing.T) {
 
 func mustFolderPath(t *testing.T, relPath string) string {
 	t.Helper()
-	fullPath, err := getFilePath(0, relPath, NormalFile)
+	fullPath, err := storageFilePath(0, relPath, NormalFile)
 	require.NoError(t, err)
 	return fullPath
 }

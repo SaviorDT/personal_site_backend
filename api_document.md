@@ -479,6 +479,21 @@ DELETE /storage/folder/documents/temp
 
 ---
 
+### File download headers
+Applies to `GET /storage/file/*file_path`, `GET /storage/share_file/:share_code` and `GET /storage/share_folder/:share_code/file/*file_path`. The type is chosen by file extension (case-insensitive), never by content.
+
+| Extension | `Content-Type` | Behaviour |
+|---|---|---|
+| `png` `jpg` `jpeg` `gif` `webp` | matching image type | inline |
+| `mp4` `webm` `mp3` `wav` `ogg` `m4a` | matching video/audio type | inline |
+| `txt` `md` | `text/plain; charset=utf-8` | inline |
+| `pdf` | `application/pdf` | inline |
+| anything else (including `html`, `svg`, no extension) | `application/octet-stream` | download (`Content-Disposition: attachment`) |
+
+Every response has `X-Content-Type-Options: nosniff`, and all but PDF have `Content-Security-Policy: sandbox`. The `mime` field of folder listings is informational and may differ from the download `Content-Type`.
+
+---
+
 ### GET /storage/file/*file_path
 **Description**: Download/retrieve a file from storage
 
@@ -489,8 +504,7 @@ DELETE /storage/folder/documents/temp
 - `Cookie`: auth_token (optional) - Authentication cookie for user identification
 
 **Success Response (200)**:
-- Returns the file content with appropriate Content-Type header
-- File is served directly for download or display
+- Returns the file content; headers follow [File download headers](#file-download-headers)
 
 **Error Responses**:
 - `400 Bad Request`: Invalid file path
@@ -843,7 +857,7 @@ GET /storage/share_code/documents/2024?expires_in=3600
 - `share_code` (string, required): A share code created for a file
 
 **Success Response (200)**:
-- Returns the file content with appropriate Content-Type header
+- Returns the file content; headers follow [File download headers](#file-download-headers)
 
 **Error Responses**:
 - `400 Bad Request`: The share code exists but was created for a folder, not a file
@@ -872,7 +886,7 @@ GET /storage/share_file/aZ3kQ9mN1pXeT7cW
 - `file_path` (string, required): Path to the file, relative to the shared folder (supports nested paths, e.g., `sub/report.pdf`)
 
 **Success Response (200)**:
-- Returns the file content with appropriate Content-Type header
+- Returns the file content; headers follow [File download headers](#file-download-headers)
 
 **Error Responses**:
 - `400 Bad Request`: The share code was created for a file, not a folder; or `file_path` resolves outside the shared folder

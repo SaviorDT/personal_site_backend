@@ -18,6 +18,7 @@ var mailFake *fakeMailClient
 const (
 	testVerifyFrom     = "verify@example.com"
 	testFrontendVerify = "https://frontend.example/verified"
+	testOAuthOrigin    = "https://frontend.example"
 )
 
 func setup(t *testing.T) {
@@ -29,6 +30,11 @@ func setup(t *testing.T) {
 	t.Setenv("VERIFY_FROM", testVerifyFrom)
 	t.Setenv("VERIFY_TOKEN_EXPIRATION", "1h")
 	t.Setenv("FRONTEND_VERIFY_REDIRECT", testFrontendVerify)
+	t.Setenv("OAUTH_REDIRECT_ALLOWED_ORIGINS", testOAuthOrigin)
+	t.Setenv("GITHUB_CLIENT_ID", "test-id")
+	t.Setenv("GITHUB_CLIENT_SECRET", "test-secret")
+	t.Setenv("GOOGLE_CLIENT_ID", "test-id")
+	t.Setenv("GOOGLE_CLIENT_SECRET", "test-secret")
 
 	var err error
 	db, err = database.InitDB()

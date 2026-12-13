@@ -1,8 +1,6 @@
 package auth
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"strings"
 
 	"personal_site/config"
@@ -193,15 +191,6 @@ func fallbackNickname(parts ...string) string {
 		}
 	}
 	return "github_user"
-}
-
-// randomState simple random (reuse existing randomString)
-func randomState() string {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "state"
-	}
-	return base64.RawURLEncoding.EncodeToString(b)
 }
 
 func setAuthCookie(c *gin.Context, token string) {

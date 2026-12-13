@@ -221,20 +221,23 @@ or, if the user is already verified (nothing is sent):
 Description: Start GitHub OAuth login flow. Optionally accept a `redirect` query param to indicate where the browser should be redirected after a successful login.
 
 Query Parameters:
-- `redirect` (string, optional): A full URL to redirect to on success. This value is preserved via OAuth state and used in the callback.
+- `redirect` (string, optional): A full `http(s)` URL to redirect to on success. Its origin (scheme, host, port) must be listed in `OAUTH_REDIRECT_ALLOWED_ORIGINS`.
 
 Response:
 - 302 Redirect to GitHub authorization URL
 
 Notes:
 - The server encodes a nonce and the `redirect` value into the OAuth `state` parameter.
+- The nonce is also set in an HTTP-only cookie (10 minutes) that the callback checks. Open this endpoint as a top-level navigation on the `PUBLIC_BASE_URL` host, or the callback will not receive the cookie.
+- With several tabs logging in through the same provider, only the last one started succeeds.
+- `400 Bad Request`: `redirect` is not allowed
 
 ### GET /auth/login-github-callback
 Description: OAuth callback endpoint for GitHub. Exchanges the authorization code for a token, creates or finds the user, sets the `auth_token` HTTP-only cookie, and then redirects back to the provided `redirect` URL if present. If no `redirect` is provided, returns JSON.
 
 Reads:
 - `state` (from GitHub): contains an encoded object with fields `n` (nonce) and `r` (redirect URL).
-- `redirect` (optional query): used only if not present in state.
+- `oauth_state_<provider>` cookie: must match `n`.
 
 On success with redirect present:
 - 302 Redirect to the `redirect` URL with the following query parameters appended:
@@ -256,7 +259,7 @@ On success without redirect:
 ```
 
 Error Responses:
-- `400 Bad Request`: Missing `code`
+- `400 Bad Request`: Invalid or expired `state`, `redirect` not allowed, or missing `code`
 - `401 Unauthorized`: Code exchange failed
 - `500 Internal Server Error`: OAuth not configured, DB or token errors
 
@@ -266,20 +269,23 @@ Error Responses:
 Description: Start Google OAuth login flow. Optionally accept a `redirect` query param to indicate where the browser should be redirected after a successful login.
 
 Query Parameters:
-- `redirect` (string, optional): A full URL to redirect to on success. This value is preserved via OAuth state and used in the callback.
+- `redirect` (string, optional): A full `http(s)` URL to redirect to on success. Its origin (scheme, host, port) must be listed in `OAUTH_REDIRECT_ALLOWED_ORIGINS`.
 
 Response:
 - 302 Redirect to Google authorization URL
 
 Notes:
 - The server encodes a nonce and the `redirect` value into the OAuth `state` parameter.
+- The nonce is also set in an HTTP-only cookie (10 minutes) that the callback checks. Open this endpoint as a top-level navigation on the `PUBLIC_BASE_URL` host, or the callback will not receive the cookie.
+- With several tabs logging in through the same provider, only the last one started succeeds.
+- `400 Bad Request`: `redirect` is not allowed
 
 ### GET /auth/login-google-callback
 Description: OAuth callback endpoint for Google. Exchanges the authorization code, creates or finds the user, sets the `auth_token` HTTP-only cookie, and then redirects back to the provided `redirect` URL if present. If no `redirect` is provided, returns JSON.
 
 Reads:
 - `state` (from Google): contains an encoded object with fields `n` (nonce) and `r` (redirect URL).
-- `redirect` (optional query): used only if not present in state.
+- `oauth_state_<provider>` cookie: must match `n`.
 
 On success with redirect present:
 - 302 Redirect to the `redirect` URL with the following query parameters appended:
@@ -293,7 +299,7 @@ On success without redirect:
 - 200 JSON similar to GitHub callback.
 
 Error Responses:
-- `400 Bad Request`: Missing `code`
+- `400 Bad Request`: Invalid or expired `state`, `redirect` not allowed, or missing `code`
 - `401 Unauthorized`: Code exchange failed
 - `500 Internal Server Error`: OAuth not configured, DB or token errors
 

@@ -52,10 +52,11 @@ func GoogleLoginStart(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "Google OAuth not configured", "details": err.Error()})
 		return
 	}
-	redirect := c.Query("redirect")
-	state := encodeOAuthState(redirect)
+	state, ok := startOAuth(c, models.AuthProviderGoogle)
+	if !ok {
+		return
+	}
 	authURL := conf.AuthCodeURL(state, oauth2.AccessTypeOnline)
-	fmt.Println("Redirecting to Google OAuth URL:", authURL)
 	c.Redirect(302, authURL)
 }
 
@@ -66,16 +67,16 @@ func GoogleLoginCallback(c *gin.Context, db *gorm.DB, sender VerificationSender)
 		c.JSON(500, gin.H{"error": "Google OAuth not configured", "details": err.Error()})
 		return
 	}
+	redirectBack, ok := checkOAuthState(c, models.AuthProviderGoogle)
+	if !ok {
+		return
+	}
+
 	code := c.Query("code")
 	if code == "" {
 		c.JSON(400, gin.H{"error": "Missing code"})
 		return
 	}
-	redirectBack := decodeOAuthStateRedirect(c.Query("state"))
-	if redirectBack == "" {
-		redirectBack = c.Query("redirect")
-	}
-
 	token, err := conf.Exchange(context.Background(), code)
 	if err != nil {
 		c.JSON(401, gin.H{"error": "Code exchange failed", "details": err.Error()})

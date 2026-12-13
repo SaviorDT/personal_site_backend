@@ -1,8 +1,6 @@
 package auth
 
 import (
-	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"net/url"
 	"strconv"
@@ -15,43 +13,10 @@ import (
 	"gorm.io/gorm"
 )
 
-// encodeOAuthState packs redirect and a nonce into a base64url JSON string
-func encodeOAuthState(redirect string) string {
-	payload := map[string]string{
-		"n": randomState(),
-		"r": redirect,
-	}
-	b, err := json.Marshal(payload)
-	if err != nil {
-		delete(payload, "r") // If we can't marshal, just remove nonce
-		b, err = json.Marshal(payload)
-		if err != nil {
-			b = []byte(randomState())
-		}
-	}
-	return base64.RawURLEncoding.EncodeToString(b)
-}
-
-// decodeOAuthStateRedirect extracts the redirect from state
-func decodeOAuthStateRedirect(raw string) string {
-	if raw == "" {
-		return ""
-	}
-	if b, err := base64.RawURLEncoding.DecodeString(raw); err == nil {
-		var m map[string]string
-		if json.Unmarshal(b, &m) == nil {
-			if r, ok := m["r"]; ok {
-				return r
-			}
-		}
-	}
-	return ""
-}
-
 // finalizeLoginResponse redirects back with user info in query, or returns JSON when no redirect
-func finalizeLoginResponse(c *gin.Context, redirectBack string, user models.User, message string) {
-	if redirectBack != "" {
-		u, _ := url.Parse(redirectBack)
+func finalizeLoginResponse(c *gin.Context, redirectBack *url.URL, user models.User, message string) {
+	if redirectBack != nil {
+		u := *redirectBack
 		q := u.Query()
 		q.Set("login", "success")
 		q.Set("user_id", strconv.Itoa(int(user.ID)))

@@ -17,7 +17,7 @@
 **Request Body Schema**:
 - `email` (string, required): User's email address (must be valid email format)
 - `password` (string, required): User's password (minimum 8 characters)
-- `nickname` (string, required): User's display name
+- `nickname` (string, required): User's display name (maximum 64 characters)
 
 **Success Response (200)**:
 ```json
@@ -46,7 +46,7 @@
 ---
 
 ### POST /auth/login
-**Description**: Login with email and password. Sets an `auth_token` HTTP-only cookie for the session.
+**Description**: Login with email and password. Sets an `auth_token` cookie for the session (`HttpOnly`, `Secure`, `SameSite=Lax`), so the frontend must be on the same site as the API.
 
 **Request Body**:
 ```json
@@ -221,20 +221,23 @@ or, if the user is already verified (nothing is sent):
 Description: Start GitHub OAuth login flow. Optionally accept a `redirect` query param to indicate where the browser should be redirected after a successful login.
 
 Query Parameters:
-- `redirect` (string, optional): A full URL to redirect to on success. This value is preserved via OAuth state and used in the callback.
+- `redirect` (string, optional): A full `http(s)` URL to redirect to on success. Its origin (scheme, host, port) must be listed in `OAUTH_REDIRECT_ALLOWED_ORIGINS`.
 
 Response:
 - 302 Redirect to GitHub authorization URL
 
 Notes:
 - The server encodes a nonce and the `redirect` value into the OAuth `state` parameter.
+- The nonce is also set in an HTTP-only cookie (10 minutes) that the callback checks. Open this endpoint as a top-level navigation on the `PUBLIC_BASE_URL` host, or the callback will not receive the cookie.
+- With several tabs logging in through the same provider, only the last one started succeeds.
+- `400 Bad Request`: `redirect` is not allowed
 
 ### GET /auth/login-github-callback
 Description: OAuth callback endpoint for GitHub. Exchanges the authorization code for a token, creates or finds the user, sets the `auth_token` HTTP-only cookie, and then redirects back to the provided `redirect` URL if present. If no `redirect` is provided, returns JSON.
 
 Reads:
 - `state` (from GitHub): contains an encoded object with fields `n` (nonce) and `r` (redirect URL).
-- `redirect` (optional query): used only if not present in state.
+- `oauth_state_<provider>` cookie: must match `n`.
 
 On success with redirect present:
 - 302 Redirect to the `redirect` URL with the following query parameters appended:
@@ -256,7 +259,7 @@ On success without redirect:
 ```
 
 Error Responses:
-- `400 Bad Request`: Missing `code`
+- `400 Bad Request`: Invalid or expired `state`, `redirect` not allowed, or missing `code`
 - `401 Unauthorized`: Code exchange failed
 - `500 Internal Server Error`: OAuth not configured, DB or token errors
 
@@ -266,20 +269,23 @@ Error Responses:
 Description: Start Google OAuth login flow. Optionally accept a `redirect` query param to indicate where the browser should be redirected after a successful login.
 
 Query Parameters:
-- `redirect` (string, optional): A full URL to redirect to on success. This value is preserved via OAuth state and used in the callback.
+- `redirect` (string, optional): A full `http(s)` URL to redirect to on success. Its origin (scheme, host, port) must be listed in `OAUTH_REDIRECT_ALLOWED_ORIGINS`.
 
 Response:
 - 302 Redirect to Google authorization URL
 
 Notes:
 - The server encodes a nonce and the `redirect` value into the OAuth `state` parameter.
+- The nonce is also set in an HTTP-only cookie (10 minutes) that the callback checks. Open this endpoint as a top-level navigation on the `PUBLIC_BASE_URL` host, or the callback will not receive the cookie.
+- With several tabs logging in through the same provider, only the last one started succeeds.
+- `400 Bad Request`: `redirect` is not allowed
 
 ### GET /auth/login-google-callback
 Description: OAuth callback endpoint for Google. Exchanges the authorization code, creates or finds the user, sets the `auth_token` HTTP-only cookie, and then redirects back to the provided `redirect` URL if present. If no `redirect` is provided, returns JSON.
 
 Reads:
 - `state` (from Google): contains an encoded object with fields `n` (nonce) and `r` (redirect URL).
-- `redirect` (optional query): used only if not present in state.
+- `oauth_state_<provider>` cookie: must match `n`.
 
 On success with redirect present:
 - 302 Redirect to the `redirect` URL with the following query parameters appended:
@@ -293,7 +299,7 @@ On success without redirect:
 - 200 JSON similar to GitHub callback.
 
 Error Responses:
-- `400 Bad Request`: Missing `code`
+- `400 Bad Request`: Invalid or expired `state`, `redirect` not allowed, or missing `code`
 - `401 Unauthorized`: Code exchange failed
 - `500 Internal Server Error`: OAuth not configured, DB or token errors
 
@@ -479,6 +485,21 @@ DELETE /storage/folder/documents/temp
 
 ---
 
+### File download headers
+Applies to `GET /storage/file/*file_path`, `GET /storage/share_file/:share_code` and `GET /storage/share_folder/:share_code/file/*file_path`. The type is chosen by file extension (case-insensitive), never by content.
+
+| Extension | `Content-Type` | Behaviour |
+|---|---|---|
+| `png` `jpg` `jpeg` `gif` `webp` | matching image type | inline |
+| `mp4` `webm` `mp3` `wav` `ogg` `m4a` | matching video/audio type | inline |
+| `txt` `md` | `text/plain; charset=utf-8` | inline |
+| `pdf` | `application/pdf` | inline |
+| anything else (including `html`, `svg`, no extension) | `application/octet-stream` | download (`Content-Disposition: attachment`) |
+
+Every response has `X-Content-Type-Options: nosniff`, and all but PDF have `Content-Security-Policy: sandbox`. The `mime` field of folder listings is informational and may differ from the download `Content-Type`.
+
+---
+
 ### GET /storage/file/*file_path
 **Description**: Download/retrieve a file from storage
 
@@ -489,8 +510,7 @@ DELETE /storage/folder/documents/temp
 - `Cookie`: auth_token (optional) - Authentication cookie for user identification
 
 **Success Response (200)**:
-- Returns the file content with appropriate Content-Type header
-- File is served directly for download or display
+- Returns the file content; headers follow [File download headers](#file-download-headers)
 
 **Error Responses**:
 - `400 Bad Request`: Invalid file path
@@ -530,7 +550,7 @@ If a *finished* file already exists at this path, starting a new upload overwrit
   "size": 10485760
 }
 ```
-- `size` (integer, required): Final size of the file, in bytes.
+- `size` (integer, required): Final size of the file, in bytes. At most 2^63-1.
 
 **Headers**:
 - `Cookie`: auth_token (optional) - Authentication cookie for user identification
@@ -547,6 +567,12 @@ If a *finished* file already exists at this path, starting a new upload overwrit
   ```json
   {
     "error": "Invalid request payload"
+  }
+  ```
+- `400 Bad Request`: `size` is too large
+  ```json
+  {
+    "error": "Invalid size"
   }
   ```
 - `500 Internal Server Error`: Failed to create upload session
@@ -569,7 +595,7 @@ Content-Type: application/json
 ---
 
 ### PUT /storage/file/*file_path
-**Description**: Write one segment of an in-progress upload at a given byte offset. There is no fixed chunk size or count — each call carries whatever range of bytes the client currently has (e.g. sized to its measured network speed) as a raw binary body, not multipart. Segments may be sent in any order and **in parallel**, as long as no two segments in flight overlap; the server tracks which byte ranges are still missing and reports completion once every byte has arrived.
+**Description**: Write one segment of an in-progress upload at a given byte offset. There is no fixed chunk size or count — each call carries whatever range of bytes the client currently has (e.g. sized to its measured network speed) as a raw binary body, not multipart. Segments may be sent in any order and **in parallel**, as long as no segment overlaps one already written or in flight; a rejected segment changes nothing on disk, and a segment that fails mid-transfer can be sent again. The server tracks which byte ranges are still missing and reports completion once every byte has arrived.
 
 **Path Parameters**:
 - `file_path` (string, required): The file path an upload session was started for
@@ -581,6 +607,7 @@ Content-Type: application/json
 **Body**: raw binary — the bytes for this segment (`offset` to `offset + length`)
 
 **Headers**:
+- `Content-Length` (required): Segment length. Chunked transfer encoding is not accepted.
 - `Cookie`: auth_token (optional) - Authentication cookie for user identification
 
 **Success Response (200)**:
@@ -603,6 +630,18 @@ or, on the call that supplies the last missing byte range:
     "error": "Missing session_id"
   }
   ```
+- `400 Bad Request`: The segment ends past the declared `size`
+  ```json
+  {
+    "error": "Write exceeds the declared file size"
+  }
+  ```
+- `411 Length Required`: No `Content-Length`
+  ```json
+  {
+    "error": "Content-Length is required"
+  }
+  ```
 - `403 Forbidden`: `session_id` doesn't match the active session for this path (wrong, or superseded by a newer `POST`)
   ```json
   {
@@ -615,7 +654,7 @@ or, on the call that supplies the last missing byte range:
     "error": "Upload session not found"
   }
   ```
-- `409 Conflict`: This segment overlaps a byte range that was already written
+- `409 Conflict`: This segment overlaps a byte range that was already written or is being written
   ```json
   {
     "error": "Write overlaps with already written data"
@@ -843,7 +882,7 @@ GET /storage/share_code/documents/2024?expires_in=3600
 - `share_code` (string, required): A share code created for a file
 
 **Success Response (200)**:
-- Returns the file content with appropriate Content-Type header
+- Returns the file content; headers follow [File download headers](#file-download-headers)
 
 **Error Responses**:
 - `400 Bad Request`: The share code exists but was created for a folder, not a file
@@ -872,7 +911,7 @@ GET /storage/share_file/aZ3kQ9mN1pXeT7cW
 - `file_path` (string, required): Path to the file, relative to the shared folder (supports nested paths, e.g., `sub/report.pdf`)
 
 **Success Response (200)**:
-- Returns the file content with appropriate Content-Type header
+- Returns the file content; headers follow [File download headers](#file-download-headers)
 
 **Error Responses**:
 - `400 Bad Request`: The share code was created for a file, not a folder; or `file_path` resolves outside the shared folder
@@ -1018,160 +1057,187 @@ All endpoints return appropriate HTTP status codes:
 
 ## Reurl APIs
 
-**Description**:
-The Reurl APIs allow users to create, manage, and use short URL redirects. Users can create short keys that redirect to target URLs with optional expiration times. Keys are automatically generated using a short base62 encoding. Regular users can only manage their own reurls, while admins can manage all reurls.
+Short URL redirects. Regular users manage their own reurls; admins manage all of them.
 
-### GET /reurl
-**Description**: List reurls owned by the authenticated user. Admins see all reurls.
+### Reurl object
 
-**Headers**:
-- `Cookie`: auth_token (required) - Authentication cookie
+Successful responses (except delete and redirect) wrap it in `data`.
 
-**Success Response (200)**:
 ```json
-[
-  {
-    "id": 1,
-    "key": "abc123",
-    "target_url": "https://example.com",
-    "expires_at": "2025-11-17T10:00:00Z",
-    "owner_id": 1,
-    "created_at": "2025-11-10T10:00:00Z",
-    "updated_at": "2025-11-10T10:00:00Z"
+{
+  "ID": 1,
+  "CreatedAt": "2025-11-10T10:00:00Z",
+  "UpdatedAt": "2025-11-10T10:00:00Z",
+  "DeletedAt": null,
+  "key": "abc123",
+  "target_url": "https://example.com",
+  "expires_at": "2025-11-17T10:00:00Z",
+  "owner_id": 1,
+  "owner": {
+    "ID": 1,
+    "Nickname": "alice"
   }
-]
+}
 ```
 
-**Response Schema**:
-- Array of reurl objects:
-  - `id` (uint): Reurl ID
-  - `key` (string): Short key for redirect
-  - `target_url` (string): Destination URL
-  - `expires_at` (string, nullable): Expiration timestamp (ISO 8601)
-  - `owner_id` (uint): Owner user ID
-  - `created_at` (string): Creation timestamp
-  - `updated_at` (string): Last update timestamp
+- `ID` (uint): Reurl ID
+- `CreatedAt`, `UpdatedAt` (string): RFC 3339 timestamps
+- `DeletedAt` (null): Always `null` in responses
+- `key` (string): Short key for redirect
+- `target_url` (string): Destination URL
+- `expires_at` (string, nullable): `null` means it never expires
+- `owner_id` (uint): Owner user ID
+- `owner` (object): `ID` and `Nickname` of the owner. Only filled by `GET /reurl` (admins) and `GET /reurl/:id`; elsewhere it is `{"ID": 0, "Nickname": ""}`, so use `owner_id`.
+
+---
+
+### GET /reurl
+List the caller's reurls. Admins see all reurls.
+
+**Headers**:
+- `Cookie`: auth_token (required)
+
+**Success Response (200)**: `owner` is filled for admins only.
+
+```json
+{
+  "data": [
+    {
+      "ID": 1,
+      "CreatedAt": "2025-11-10T10:00:00Z",
+      "UpdatedAt": "2025-11-10T10:00:00Z",
+      "DeletedAt": null,
+      "key": "abc123",
+      "target_url": "https://example.com",
+      "expires_at": "2025-11-17T10:00:00Z",
+      "owner_id": 1,
+      "owner": {
+        "ID": 1,
+        "Nickname": "alice"
+      }
+    }
+  ]
+}
+```
 
 **Error Responses**:
-- `401 Unauthorized`: Missing or invalid authentication
-  ```json
-  {
-    "error": "Unauthorized"
-  }
-  ```
+
+| Status | `error` | When |
+|---|---|---|
+| 401 | `Authorization cookie is required` | No `auth_token` cookie |
+| 401 | `Invalid or expired token` | Bad token; also returns `details` |
+| 500 | `db error` | Database failure; also returns `details` |
 
 ---
 
 ### POST /reurl
-**Description**: Create a new reurl with auto-generated key
+Create a reurl.
+
+**Headers**:
+- `Cookie`: auth_token (required)
 
 **Request Body**:
 ```json
 {
   "target_url": "https://example.com",
   "expires_in": "7d",
-  "key": "123"
+  "key": "abc123"
 }
 ```
 
-**Request Body Schema**:
-- `target_url` (string, required): The URL to redirect to (must be valid URL)
-- `expires_in` (string, optional): Expiration duration. Allowed values: "1h", "12h", "1d", "7d", "30d", "365d". Defaults to "7d"
-- `key` (string, optional): Everyone including who not authrized can access the reurl record by a key. The server will generate a key if not found in request body.
-
-**Headers**:
-- `Cookie`: auth_token (required) - Authentication cookie
+- `target_url` (string, required): Destination. Absolute `http` or `https` URL with a host, at most 2048 bytes.
+- `expires_in` (string, optional): `"1h"`, `"12h"`, `"1d"`, `"7d"`, `"30d"`, `"365d"`, or `""` for no expiry. Defaults to `"7d"`.
+- `key` (string, optional): Public lookup key; generated if omitted or empty. 1–64 characters: letters and digits of any script, `-`, `_` (combining marks allowed after the first character).
 
 **Success Response (201)**:
+
 ```json
 {
-  "id": 1,
-  "key": "abc123",
-  "target_url": "https://example.com",
-  "expires_at": "2025-11-17T10:00:00Z",
-  "owner_id": 1,
-  "created_at": "2025-11-10T10:00:00Z",
-  "updated_at": "2025-11-10T10:00:00Z"
+  "data": {
+    "ID": 1,
+    "CreatedAt": "2025-11-10T10:00:00Z",
+    "UpdatedAt": "2025-11-10T10:00:00Z",
+    "DeletedAt": null,
+    "key": "abc123",
+    "target_url": "https://example.com",
+    "expires_at": "2025-11-17T10:00:00Z",
+    "owner_id": 1,
+    "owner": {
+      "ID": 0,
+      "Nickname": ""
+    }
+  }
 }
 ```
 
 **Error Responses**:
-- `400 Bad Request`: Invalid input data
-  ```json
-  {
-    "error": "Key: 'CreateReurlRequest.TargetURL' Error:Field validation for 'TargetURL' failed on the 'url' tag"
-  }
-  ```
-- `400 Bad Request`: Invalid expires_in value
-  ```json
-  {
-    "error": "Invalid expires_in value"
-  }
-  ```
-- `401 Unauthorized`: Missing or invalid authentication
-  ```json
-  {
-    "error": "Unauthorized"
-  }
-  ```
-- `500 Internal Server Error`: Failed to generate key or create reurl
-  ```json
-  {
-    "error": "Failed to create reurl"
-  }
-  ```
+
+| Status | `error` | When |
+|---|---|---|
+| 401 | `Authorization cookie is required` | No `auth_token` cookie |
+| 401 | `Invalid or expired token` | Bad token; also returns `details` |
+| 400 | `invalid request` | Malformed body or missing `target_url`; also returns `details` |
+| 400 | `invalid expires_in value` |  |
+| 400 | `invalid target_url` |  |
+| 400 | `invalid key` |  |
+| 400 | `key already exists` |  |
+| 500 | `db error` | Database failure; also returns `details` |
+| 500 | `key generation failed` | Also returns `details` |
+| 500 | `failed to create reurl` | Also returns `details` |
 
 ---
 
 ### GET /reurl/:id
-**Description**: Get a specific reurl by ID. Users can only access their own reurls, admins can access any.
+Get one reurl. Owner or admin only.
 
 **Path Parameters**:
 - `id` (uint, required): Reurl ID
 
 **Headers**:
-- `Cookie`: auth_token (required) - Authentication cookie
+- `Cookie`: auth_token (required)
 
 **Success Response (200)**:
+
 ```json
 {
-  "id": 1,
-  "key": "abc123",
-  "target_url": "https://example.com",
-  "expires_at": "2025-11-17T10:00:00Z",
-  "owner_id": 1,
-  "created_at": "2025-11-10T10:00:00Z",
-  "updated_at": "2025-11-10T10:00:00Z"
+  "data": {
+    "ID": 1,
+    "CreatedAt": "2025-11-10T10:00:00Z",
+    "UpdatedAt": "2025-11-10T10:00:00Z",
+    "DeletedAt": null,
+    "key": "abc123",
+    "target_url": "https://example.com",
+    "expires_at": "2025-11-17T10:00:00Z",
+    "owner_id": 1,
+    "owner": {
+      "ID": 1,
+      "Nickname": "alice"
+    }
+  }
 }
 ```
 
 **Error Responses**:
-- `401 Unauthorized`: Missing or invalid authentication
-  ```json
-  {
-    "error": "Unauthorized"
-  }
-  ```
-- `403 Forbidden`: Attempting to access another user's reurl (non-admin)
-  ```json
-  {
-    "error": "Forbidden"
-  }
-  ```
-- `404 Not Found`: Reurl not found
-  ```json
-  {
-    "error": "Reurl not found"
-  }
-  ```
+
+| Status | `error` | When |
+|---|---|---|
+| 401 | `Authorization cookie is required` | No `auth_token` cookie |
+| 401 | `Invalid or expired token` | Bad token; also returns `details` |
+| 400 | `invalid id` | `id` is not a number |
+| 403 | `not allowed` | Not the owner and not an admin |
+| 404 | `not found` | No such reurl, or it has expired |
+| 500 | `db error` | Database failure; also returns `details` |
 
 ---
 
 ### PATCH /reurl/:id
-**Description**: Update a reurl. Users can only update their own reurls, admins can update any.
+Update a reurl. Owner or admin only. Omitted fields are unchanged.
 
 **Path Parameters**:
 - `id` (uint, required): Reurl ID
+
+**Headers**:
+- `Cookie`: auth_token (required)
 
 **Request Body**:
 ```json
@@ -1182,136 +1248,94 @@ The Reurl APIs allow users to create, manage, and use short URL redirects. Users
 }
 ```
 
-**Request Body Schema**:
-- `target_url` (string, optional): New target URL (must be valid URL if provided)
-- `expires_in` (string, optional): New expiration duration. Allowed values: "1h", "12h", "1d", "7d", "30d"
-- `key` (string, optional): Everyone including who not authrized can access the reurl record by a key.
-
-**Headers**:
-- `Cookie`: auth_token (required) - Authentication cookie
+- `target_url` (string, optional): Absolute `http` or `https` URL with a host, at most 2048 bytes.
+- `expires_in` (string, optional): Same values as `POST /reurl`, counted from now; `""` removes the expiry.
+- `key` (string, optional): New public lookup key. 1–64 characters: letters and digits of any script, `-`, `_` (combining marks allowed after the first character). An empty string is rejected.
 
 **Success Response (200)**:
+
 ```json
 {
-  "id": 1,
-  "key": "abc123",
-  "target_url": "https://new-example.com",
-  "expires_at": "2025-11-11T10:00:00Z",
-  "owner_id": 1,
-  "created_at": "2025-11-10T10:00:00Z",
-  "updated_at": "2025-11-10T10:00:00Z"
+  "data": {
+    "ID": 1,
+    "CreatedAt": "2025-11-10T10:00:00Z",
+    "UpdatedAt": "2025-11-10T10:00:00Z",
+    "DeletedAt": null,
+    "key": "new",
+    "target_url": "https://new-example.com",
+    "expires_at": "2025-11-17T10:00:00Z",
+    "owner_id": 1,
+    "owner": {
+      "ID": 0,
+      "Nickname": ""
+    }
+  }
 }
 ```
 
 **Error Responses**:
-- `400 Bad Request`: Invalid input data
-  ```json
-  {
-    "error": "Invalid expires_in value"
-  }
-  ```
-- `401 Unauthorized`: Missing or invalid authentication
-  ```json
-  {
-    "error": "Unauthorized"
-  }
-  ```
-- `403 Forbidden`: Attempting to update another user's reurl (non-admin)
-  ```json
-  {
-    "error": "Forbidden"
-  }
-  ```
-- `404 Not Found`: Reurl not found
-  ```json
-  {
-    "error": "Reurl not found"
-  }
-  ```
-- `500 Internal Server Error`: Failed to update reurl
-  ```json
-  {
-    "error": "Failed to update reurl"
-  }
-  ```
+
+| Status | `error` | When |
+|---|---|---|
+| 401 | `Authorization cookie is required` | No `auth_token` cookie |
+| 401 | `Invalid or expired token` | Bad token; also returns `details` |
+| 400 | `invalid id` | `id` is not a number |
+| 403 | `not allowed` | Not the owner and not an admin |
+| 404 | `not found` | No such reurl, or it has expired |
+| 400 | `invalid request` | Malformed body; also returns `details` |
+| 400 | `invalid expires_in value` |  |
+| 400 | `invalid target_url` |  |
+| 400 | `invalid key` |  |
+| 400 | `key already exists` |  |
+| 500 | `db error` | Database failure; also returns `details` |
+| 500 | `failed to update` | Also returns `details` |
 
 ---
 
 ### DELETE /reurl/:id
-**Description**: Delete a reurl. Users can only delete their own reurls, admins can delete any.
+Delete a reurl. Owner or admin only.
 
 **Path Parameters**:
 - `id` (uint, required): Reurl ID
 
 **Headers**:
-- `Cookie`: auth_token (required) - Authentication cookie
+- `Cookie`: auth_token (required)
 
 **Success Response (200)**:
 ```json
 {
-  "message": "Reurl deleted successfully"
+  "success": true
 }
 ```
 
 **Error Responses**:
-- `401 Unauthorized`: Missing or invalid authentication
-  ```json
-  {
-    "error": "Unauthorized"
-  }
-  ```
-- `403 Forbidden`: Attempting to delete another user's reurl (non-admin)
-  ```json
-  {
-    "error": "Forbidden"
-  }
-  ```
-- `404 Not Found`: Reurl not found
-  ```json
-  {
-    "error": "Reurl not found"
-  }
-  ```
-- `500 Internal Server Error`: Failed to delete reurl
-  ```json
-  {
-    "error": "Failed to delete reurl"
-  }
-  ```
+
+| Status | `error` | When |
+|---|---|---|
+| 401 | `Authorization cookie is required` | No `auth_token` cookie |
+| 401 | `Invalid or expired token` | Bad token; also returns `details` |
+| 400 | `invalid id` | `id` is not a number |
+| 403 | `not allowed` | Not the owner and not an admin |
+| 404 | `not found` | No such reurl, or it has expired |
+| 500 | `db error` | Database failure; also returns `details` |
+| 500 | `failed to delete` | Also returns `details` |
 
 ---
 
 ### GET /reurl/redirect/:key
-**Description**: Redirect to the target URL using the short key. This endpoint is public and does not require authentication.
+Public redirect, no authentication.
 
 **Path Parameters**:
-- `key` (string, required): Short key for the reurl
+- `key` (string, required): Short key
 
-**Success Response (302)**:
-- Redirects to the target URL with 302 Found status
+**Success Response (302)**: `Location` is the `target_url`.
 
 **Error Responses**:
-- `404 Not Found`: Reurl not found or expired
-  ```json
-  {
-    "error": "Reurl not found or expired"
-  }
-  ```
 
-**Example**:
-```bash
-GET /reurl/redirect/abc123
-# Redirects to https://example.com
-```
-
----
-
-## Reurl Notes
-
-- Expired reurls are not accessible and will return 404 on redirect
-- Users can only manage their own reurls unless they have admin role
-- The redirect endpoint is public and can be shared freely
-- Expiration times are calculated from creation/update time
+| Status | `error` | When |
+|---|---|---|
+| 404 | `not found` | No such key, it has expired, or its stored `target_url` is not a valid `http(s)` URL |
+| 500 | `db error` | Database failure; also returns `details` |
 
 ---
 

@@ -1,14 +1,17 @@
 package storage
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -19,6 +22,8 @@ var (
 	ErrOverlappingWrite = errors.New("write overlaps with already written data")
 	ErrSessionNotFound  = errors.New("upload session not found")
 	ErrInvalidSession   = errors.New("invalid or expired session id")
+	ErrOutOfRange       = errors.New("write exceeds the declared file size")
+	ErrInvalidSize      = errors.New("invalid file size")
 )
 
 type fileChunk struct {
@@ -29,7 +34,10 @@ type fileChunk struct {
 type uploadMeta struct {
 	mu sync.Mutex
 	sessionID string
+	size      uint64
+	// Ranges neither written nor reserved; sorted, never adjacent.
 	notWrittenRanges []fileChunk
+	inFlight         int
 	lastUpdateTime time.Time
 }
 
@@ -62,6 +70,11 @@ func (m *StorageManager) CreateFile(userID uint, path string, size uint64) (stri
 		return "", err
 	}
 
+	// Reject before any existing file is truncated.
+	if size > math.MaxInt64 {
+		return "", ErrInvalidSize
+	}
+
 	// Create the meta sentinel file first so that incomplete uploads can be
 	// detected even if the process restarts before the data file is ready.
 	metaFile, err := createInSpace(userID, path, MetadataFile)
@@ -86,19 +99,19 @@ func (m *StorageManager) CreateFile(userID uint, path string, size uint64) (stri
 	m.mu.Lock()
 	m.uploadingFiles[key] = &uploadMeta{
 		sessionID: sessionID,
-		notWrittenRanges: []fileChunk{{leftBound: 0, rightBound: size}},
-		lastUpdateTime: time.Now(),
+		size:             size,
+		notWrittenRanges: initialRanges(size),
+		lastUpdateTime:   time.Now(),
 	}
 	m.mu.Unlock()
 
 	return sessionID, nil
 }
 
-// WriteFile writes data from r into the file identified by userID and path at
-// the given byte offset. sessionID must match the session's CreateFile call.
-// Concurrent, non-overlapping writes are safe (pwrite semantics via WriteAt).
+// WriteFile writes exactly length bytes from r at offset. The range is reserved
+// first, so a rejected request never touches the file.
 // Returns true if this call completed the upload.
-func (m *StorageManager) WriteFile(userID uint, path string, sessionID string, offset uint64, r io.Reader) (bool, error) {
+func (m *StorageManager) WriteFile(userID uint, path string, sessionID string, offset, length uint64, r io.Reader) (bool, error) {
 	path, err := normalizeEntryPath(path)
 	if err != nil {
 		return false, err
@@ -111,6 +124,16 @@ func (m *StorageManager) WriteFile(userID uint, path string, sessionID string, o
 	if !meta.checkSession(sessionID) {
 		return false, fmt.Errorf("%w: userID %d path %s", ErrInvalidSession, userID, path)
 	}
+
+	if err := meta.reserve(offset, length); err != nil {
+		return false, err
+	}
+	written := false
+	defer func() {
+		if !written {
+			meta.release(offset, length)
+		}
+	}()
 
 	space, err := openSpace(userID, NormalFile)
 	if err != nil {
@@ -128,17 +151,19 @@ func (m *StorageManager) WriteFile(userID uint, path string, sessionID string, o
 		return false, fmt.Errorf("failed to seek to offset %d: %w", offset, err)
 	}
 
-	bytesWritten, err := io.Copy(f, r)
-	if err != nil {
+	if _, err := io.CopyN(f, r, int64(length)); err != nil {
 		return false, fmt.Errorf("failed to write data at offset %d: %w", offset, err)
 	}
+	written = true
 
-	completed, err := meta.markBytesWritten(offset, uint64(bytesWritten), func() error { return m.finishUpload(userID, path) })
-	if err != nil {
-		return false, fmt.Errorf("failed to update upload meta: %w", err)
+	if !meta.commit() {
+		return false, nil
 	}
-
-	return completed, nil
+	// Called without meta.mu: PurgeExpiredUploads locks m.mu before meta.mu.
+	if err := m.finishUpload(userID, path); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // HasActiveSession reports whether there is an in-progress upload for the
@@ -269,65 +294,76 @@ func (meta *uploadMeta) checkSession(sessionID string) bool {
 	return sessionID != "" && meta.sessionID == sessionID
 }
 
-func (meta *uploadMeta) markBytesWritten(offset uint64, bytesWritten uint64, finishCallback func() error) (bool, error) {
+func initialRanges(size uint64) []fileChunk {
+	if size == 0 {
+		return nil
+	}
+	return []fileChunk{{leftBound: 0, rightBound: size}}
+}
+
+// reserve claims [offset, offset+length) for one writer.
+func (meta *uploadMeta) reserve(offset, length uint64) error {
 	meta.mu.Lock()
-	meta.lastUpdateTime = time.Now()
 	defer meta.mu.Unlock()
 
-	isValid := false
-
-	leftBound := offset
-	rightBound := offset + bytesWritten
-
-	for i := range meta.notWrittenRanges {
-		chunk := &meta.notWrittenRanges[i]
-
-		if leftBound == chunk.leftBound {
-			if rightBound > chunk.rightBound {
-				return false, ErrOverlappingWrite
-			}
-			chunk.leftBound = rightBound
-			if chunk.leftBound == chunk.rightBound {
-				// Unordered delete at index i.
-				meta.notWrittenRanges[i] = meta.notWrittenRanges[len(meta.notWrittenRanges)-1]
-				meta.notWrittenRanges = meta.notWrittenRanges[:len(meta.notWrittenRanges)-1]
-			}
-			isValid = true
-			break
+	// Written this way so offset+length cannot overflow.
+	if offset > meta.size || length > meta.size-offset {
+		return ErrOutOfRange
+	}
+	if length > 0 {
+		end := offset + length
+		i := slices.IndexFunc(meta.notWrittenRanges, func(c fileChunk) bool {
+			return c.leftBound <= offset && end <= c.rightBound
+		})
+		if i < 0 {
+			return ErrOverlappingWrite
 		}
-		if rightBound == chunk.rightBound {
-			if leftBound < chunk.leftBound {
-				return false, ErrOverlappingWrite
-			}
-			chunk.rightBound = leftBound
-			isValid = true
-			break
+		c := meta.notWrittenRanges[i]
+		var rest []fileChunk
+		if c.leftBound < offset {
+			rest = append(rest, fileChunk{leftBound: c.leftBound, rightBound: offset})
 		}
-		if leftBound > chunk.leftBound && rightBound < chunk.rightBound {
-			// This write fills a gap in the middle of an existing notWrittenRange, so we need to split it into two.
-			newChunk := fileChunk{
-				leftBound: rightBound,
-				rightBound: chunk.rightBound,
-			}
-			chunk.rightBound = leftBound
-			meta.notWrittenRanges = append(meta.notWrittenRanges, newChunk)
-			isValid = true
-			break
+		if end < c.rightBound {
+			rest = append(rest, fileChunk{leftBound: end, rightBound: c.rightBound})
+		}
+		meta.notWrittenRanges = slices.Replace(meta.notWrittenRanges, i, i+1, rest...)
+	}
+	meta.inFlight++
+	meta.lastUpdateTime = time.Now()
+	return nil
+}
+
+// release returns a failed write's range so the client can retry it.
+func (meta *uploadMeta) release(offset, length uint64) {
+	meta.mu.Lock()
+	defer meta.mu.Unlock()
+
+	meta.inFlight--
+	if length == 0 {
+		return
+	}
+	ranges := append(meta.notWrittenRanges, fileChunk{leftBound: offset, rightBound: offset + length})
+	slices.SortFunc(ranges, func(a, b fileChunk) int { return cmp.Compare(a.leftBound, b.leftBound) })
+	// Merge neighbours, or a retry spanning two of them would be rejected.
+	merged := ranges[:1]
+	for _, c := range ranges[1:] {
+		if last := &merged[len(merged)-1]; c.leftBound == last.rightBound {
+			last.rightBound = c.rightBound
+		} else {
+			merged = append(merged, c)
 		}
 	}
+	meta.notWrittenRanges = merged
+}
 
-	if !isValid {
-		return false, ErrOverlappingWrite
-	}
+// commit marks a reserved write done and reports whether the upload is complete.
+func (meta *uploadMeta) commit() bool {
+	meta.mu.Lock()
+	defer meta.mu.Unlock()
 
-	if len(meta.notWrittenRanges) == 0 {
-		if err := finishCallback(); err != nil {
-			return false, err
-		}
-		return true, nil
-	}
-
-	return false, nil
+	meta.inFlight--
+	meta.lastUpdateTime = time.Now()
+	return meta.inFlight == 0 && len(meta.notWrittenRanges) == 0
 }
 
 func (meta *uploadMeta) isExpired(expireThreshold time.Duration) bool {

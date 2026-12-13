@@ -1,8 +1,7 @@
 package auth
 
 import (
-	"crypto/rand"
-	"encoding/base64"
+	"net/http"
 	"strings"
 
 	"personal_site/config"
@@ -16,7 +15,7 @@ import (
 
 type registerRequest struct {
 	Email    string `json:"email" binding:"required,email"`
-	Nickname string `json:"nickname" binding:"required"`
+	Nickname string `json:"nickname" binding:"required,max=64"` // same as the column size
 	Password string `json:"password" binding:"required,min=8"`
 }
 
@@ -195,15 +194,6 @@ func fallbackNickname(parts ...string) string {
 	return "github_user"
 }
 
-// randomState simple random (reuse existing randomString)
-func randomState() string {
-	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "state"
-	}
-	return base64.RawURLEncoding.EncodeToString(b)
-}
-
 func setAuthCookie(c *gin.Context, token string) {
 	exp, err := config.GetVariableAsTimeDuration("DEFAULT_TOKEN_EXPIRATION")
 	if err != nil {
@@ -211,6 +201,7 @@ func setAuthCookie(c *gin.Context, token string) {
 		return
 	}
 
+	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(
 		"auth_token",       // cookie name
 		token,              // cookie value
@@ -223,6 +214,7 @@ func setAuthCookie(c *gin.Context, token string) {
 }
 
 func removeAuthCookie(c *gin.Context) {
+	c.SetSameSite(http.SameSiteLaxMode)
 	c.SetCookie(
 		"auth_token", // cookie name
 		"",           // empty value

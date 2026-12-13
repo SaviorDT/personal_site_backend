@@ -61,7 +61,6 @@ func (v *VerificationController) SendVerification(ctx context.Context, user mode
 	link := computeRedirectURL(apipaths.VerifyPath) + "?" + url.Values{"token": {token}}.Encode()
 	return v.mailer.SendVerificationEmail(ctx, mailController.VerificationEmail{
 		To:             user.Email,
-		Nickname:       user.Nickname,
 		Link:           link,
 		ValidFor:       verifyTokenTTL(),
 		IdempotencyKey: fmt.Sprintf("verify-%d-%d", user.ID, bucket.Unix()),

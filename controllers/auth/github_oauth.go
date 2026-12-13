@@ -53,8 +53,10 @@ func GitHubLoginStart(c *gin.Context) {
 		c.JSON(500, gin.H{"error": "GitHub OAuth not configured", "details": err.Error()})
 		return
 	}
-	redirect := c.Query("redirect")
-	state := encodeOAuthState(redirect)
+	state, ok := startOAuth(c, models.AuthProviderGitHub)
+	if !ok {
+		return
+	}
 	authURL := conf.AuthCodeURL(state, oauth2.AccessTypeOnline)
 	c.Redirect(302, authURL)
 }
@@ -67,15 +69,15 @@ func GitHubLoginCallback(c *gin.Context, db *gorm.DB, sender VerificationSender)
 		return
 	}
 
+	redirectBack, ok := checkOAuthState(c, models.AuthProviderGitHub)
+	if !ok {
+		return
+	}
+
 	code := c.Query("code")
 	if code == "" {
 		c.JSON(400, gin.H{"error": "Missing code"})
 		return
-	}
-
-	redirectBack := decodeOAuthStateRedirect(c.Query("state"))
-	if redirectBack == "" {
-		redirectBack = c.Query("redirect")
 	}
 
 	token, err := conf.Exchange(context.Background(), code)

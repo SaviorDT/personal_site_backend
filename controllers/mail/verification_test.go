@@ -33,7 +33,7 @@ func (r *recordingClient) SendEmail(_ context.Context, req *resend.SendEmailRequ
 
 func TestVerificationMailer(t *testing.T) {
 	email := VerificationEmail{
-		To: "u@example.com", Nickname: "Eve\r\n<script>alert(1)</script>",
+		To:   "u@example.com",
 		Link: "https://b.example/auth/verify?token=abc&x=1", ValidFor: time.Hour, IdempotencyKey: "k1",
 	}
 
@@ -51,15 +51,13 @@ func TestVerificationMailer(t *testing.T) {
 		}
 	})
 
-	t.Run("outside text cannot inject HTML or extra lines", func(t *testing.T) {
+	t.Run("the link is escaped in HTML", func(t *testing.T) {
 		c := &recordingClient{}
 		require.NoError(t, NewVerificationMailer(c, "from@example.com").SendVerificationEmail(context.Background(), email))
 
 		m := c.sent[0]
-		assert.NotContains(t, m.Html, "<script>")
-		assert.Contains(t, m.Html, "&lt;script&gt;")
 		assert.Contains(t, m.Html, `href="https://b.example/auth/verify?token=abc&amp;x=1"`)
-		assert.NotContains(t, m.Text, "Eve\r\n")
+		assert.NotContains(t, m.Html+m.Text, "%!")
 	})
 
 	t.Run("without a sender nothing is sent", func(t *testing.T) {

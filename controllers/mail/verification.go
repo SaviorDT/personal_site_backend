@@ -14,10 +14,10 @@ import (
 var ErrVerificationNotConfigured = errors.New("verification mail is not configured (VERIFY_FROM)")
 
 // VerificationEmail is what a Verification Email needs; the caller owns the
-// token and the link, this package owns the wording.
+// token and the link, this package owns the wording. Never add user-chosen text
+// (e.g. a nickname): anyone can register someone else's address to phish them.
 type VerificationEmail struct {
-	To       string
-	Nickname string
+	To string
 	// Link is the full Verification Link.
 	Link string
 	// ValidFor is how long the link works, shown to the reader.
@@ -47,10 +47,8 @@ func (m *verificationMailer) SendVerificationEmail(ctx context.Context, email Ve
 	}
 
 	zh, en := describeDuration(email.ValidFor)
-	// The nickname is user input: keep it on one line in text, escape it in HTML.
-	nick := singleLine(email.Nickname)
 
-	text := fmt.Sprintf(`嗨 %s，
+	text := fmt.Sprintf(`你好，
 
 請在 %s內開啟下方連結，驗證你的 Email：
 %s
@@ -59,23 +57,23 @@ func (m *verificationMailer) SendVerificationEmail(ctx context.Context, email Ve
 
 ----------
 
-Hi %s,
+Hello,
 
 Please open the link below within %s to verify your email address:
 %s
 
 If you did not sign up or request this, you can ignore this email.
-`, nick, zh, email.Link, nick, en, email.Link)
+`, zh, email.Link, en, email.Link)
 
 	link := html.EscapeString(email.Link)
-	htmlBody := fmt.Sprintf(`<p>嗨 %[1]s，</p>
-<p>請在 %[2]s內開啟下方連結，驗證你的 Email：<br><a href="%[4]s">%[4]s</a></p>
+	htmlBody := fmt.Sprintf(`<p>你好，</p>
+<p>請在 %[1]s內開啟下方連結，驗證你的 Email：<br><a href="%[3]s">%[3]s</a></p>
 <p>如果你沒有註冊或要求驗證，請忽略這封信。</p>
 <hr>
-<p>Hi %[1]s,</p>
-<p>Please open the link below within %[3]s to verify your email address:<br><a href="%[4]s">%[4]s</a></p>
+<p>Hello,</p>
+<p>Please open the link below within %[2]s to verify your email address:<br><a href="%[3]s">%[3]s</a></p>
 <p>If you did not sign up or request this, you can ignore this email.</p>
-`, html.EscapeString(nick), zh, en, link)
+`, zh, en, link)
 
 	req := &resend.SendEmailRequest{
 		From:    m.from,

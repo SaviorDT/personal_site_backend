@@ -31,7 +31,7 @@ func TestCreateFileThenWriteFileCompletesUpload(t *testing.T) {
 		t.Fatal("expected a non-empty session id")
 	}
 
-	completed, err := m.WriteFile(1, "video.mp4", sessionID, 0, bytes.NewReader([]byte("hello")))
+	completed, err := m.WriteFile(1, "video.mp4", sessionID, 0, 5, bytes.NewReader([]byte("hello")))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -39,7 +39,7 @@ func TestCreateFileThenWriteFileCompletesUpload(t *testing.T) {
 		t.Fatal("upload should not be complete yet")
 	}
 
-	completed, err = m.WriteFile(1, "video.mp4", sessionID, 5, bytes.NewReader([]byte("world")))
+	completed, err = m.WriteFile(1, "video.mp4", sessionID, 5, 5, bytes.NewReader([]byte("world")))
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestWriteFileRejectsWrongOrMissingSession(t *testing.T) {
 	withTempStorageRoot(t)
 	m := newStorageManager()
 
-	if _, err := m.WriteFile(1, "no-such-upload.txt", "whatever", 0, bytes.NewReader([]byte("x"))); !errors.Is(err, ErrSessionNotFound) {
+	if _, err := m.WriteFile(1, "no-such-upload.txt", "whatever", 0, 1, bytes.NewReader([]byte("x"))); !errors.Is(err, ErrSessionNotFound) {
 		t.Fatalf("expected ErrSessionNotFound, got %v", err)
 	}
 
@@ -84,11 +84,11 @@ func TestWriteFileRejectsWrongOrMissingSession(t *testing.T) {
 		t.Fatalf("CreateFile failed: %v", err)
 	}
 
-	if _, err := m.WriteFile(1, "file.txt", "wrong-session-id", 0, bytes.NewReader([]byte("x"))); !errors.Is(err, ErrInvalidSession) {
+	if _, err := m.WriteFile(1, "file.txt", "wrong-session-id", 0, 1, bytes.NewReader([]byte("x"))); !errors.Is(err, ErrInvalidSession) {
 		t.Fatalf("expected ErrInvalidSession, got %v", err)
 	}
 
-	if _, err := m.WriteFile(1, "file.txt", sessionID, 0, bytes.NewReader([]byte("hello"))); err != nil {
+	if _, err := m.WriteFile(1, "file.txt", sessionID, 0, 5, bytes.NewReader([]byte("hello"))); err != nil {
 		t.Fatalf("expected the real session id to succeed, got %v", err)
 	}
 }
@@ -110,10 +110,10 @@ func TestCreateFileAgainInvalidatesOldSession(t *testing.T) {
 		t.Fatal("expected a fresh session id on the second CreateFile call")
 	}
 
-	if _, err := m.WriteFile(1, "file.txt", oldSessionID, 0, bytes.NewReader([]byte("hello"))); !errors.Is(err, ErrInvalidSession) {
+	if _, err := m.WriteFile(1, "file.txt", oldSessionID, 0, 5, bytes.NewReader([]byte("hello"))); !errors.Is(err, ErrInvalidSession) {
 		t.Fatalf("expected the old session id to be rejected, got %v", err)
 	}
-	if _, err := m.WriteFile(1, "file.txt", newSessionID, 0, bytes.NewReader([]byte("hello"))); err != nil {
+	if _, err := m.WriteFile(1, "file.txt", newSessionID, 0, 5, bytes.NewReader([]byte("hello"))); err != nil {
 		t.Fatalf("expected the new session id to work, got %v", err)
 	}
 }
@@ -177,7 +177,7 @@ func TestPurgeExpiredUploads(t *testing.T) {
 	if !m.HasActiveSession(1, "fresh.txt") {
 		t.Fatal("expected fresh session to survive")
 	}
-	if _, err := m.WriteFile(1, "fresh.txt", freshID, 0, bytes.NewReader([]byte("hello"))); err != nil {
+	if _, err := m.WriteFile(1, "fresh.txt", freshID, 0, 5, bytes.NewReader([]byte("hello"))); err != nil {
 		t.Fatalf("expected fresh session to still accept writes, got %v", err)
 	}
 	_ = staleID

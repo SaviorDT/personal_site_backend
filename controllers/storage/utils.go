@@ -92,6 +92,7 @@ func serveFile(c *gin.Context, root *os.Root, filePath string) {
 		return
 	}
 
+	setFileHeaders(c.Writer.Header(), info.Name())
 	http.ServeContent(c.Writer, c.Request, info.Name(), info.ModTime(), f)
 }
 

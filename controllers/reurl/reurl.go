@@ -41,6 +41,11 @@ func CreateReurl(c *gin.Context, db *gorm.DB) {
         return
     }
 
+    if !validTargetURL(req.TargetURL) {
+        c.JSON(http.StatusBadRequest, gin.H{"error": "invalid target_url"})
+        return
+    }
+
     // Validate expires: default to 7d when not specified
     var expiresAt *time.Time
     if req.ExpiresIn == nil {
@@ -66,6 +71,10 @@ func CreateReurl(c *gin.Context, db *gorm.DB) {
     finalKey := ""
     if req.Key != nil && *req.Key != "" {
         finalKey = *req.Key
+        if !validKey(finalKey) {
+            c.JSON(http.StatusBadRequest, gin.H{"error": "invalid key"})
+            return
+        }
     } else {
         k, genErr := generateKey(db)
         if genErr != nil {
@@ -202,6 +211,10 @@ func PatchReurl(c *gin.Context, db *gorm.DB) {
     if req.Key != nil {
         newKey := *req.Key
         if newKey != reurl.Key {
+            if !validKey(newKey) {
+                c.JSON(http.StatusBadRequest, gin.H{"error": "invalid key"})
+                return
+            }
             var existing models.Reurl
             if err := db.Where("`key` = ?", newKey).First(&existing).Error; err == nil {
                 c.JSON(http.StatusBadRequest, gin.H{"error": "key already exists"})
@@ -215,6 +228,10 @@ func PatchReurl(c *gin.Context, db *gorm.DB) {
     }
 
     if req.TargetURL != nil {
+        if !validTargetURL(*req.TargetURL) {
+            c.JSON(http.StatusBadRequest, gin.H{"error": "invalid target_url"})
+            return
+        }
         reurl.TargetURL = *req.TargetURL
     }
 
@@ -300,6 +317,12 @@ func Redirect(c *gin.Context, db *gorm.DB) {
     if reurl.ExpiresAt != nil && time.Now().After(*reurl.ExpiresAt) {
         _ = db.Delete(&reurl)
         c.JSON(http.StatusGone, gin.H{"error": "expired"})
+        return
+    }
+
+    // Rows saved before validation existed may hold unsafe targets.
+    if !validTargetURL(reurl.TargetURL) {
+        c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
         return
     }
 

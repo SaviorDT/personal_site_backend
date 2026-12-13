@@ -7,7 +7,7 @@ import (
 )
 
 // Reurl represents a redirect mapping created by a user.
-// Key: unique key used to look up the mapping (can contain unicode characters)
+// Key: unique key used to look up the mapping (any script; see validKey)
 // TargetURL: destination URL to redirect to
 // ExpiresAt: optional expiration time; nil means never expire
 type Reurl struct {

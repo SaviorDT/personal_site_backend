@@ -116,7 +116,14 @@ func WriteChunk(c *gin.Context) {
 		return
 	}
 
-	completed, err := DefaultStorageManager.WriteFile(userID, filePath, sessionID, offset, c.Request.Body)
+	// The range is reserved before the body is read, so its length must be known.
+	length := c.Request.ContentLength
+	if length < 0 {
+		c.JSON(411, gin.H{"error": "Content-Length is required"})
+		return
+	}
+
+	completed, err := DefaultStorageManager.WriteFile(userID, filePath, sessionID, offset, uint64(length), c.Request.Body)
 	if err != nil {
 		writeSessionError(c, err, "Failed to write chunk")
 		return
@@ -179,6 +186,10 @@ func writeSessionError(c *gin.Context, err error, fallbackMessage string) {
 	switch {
 	case errors.Is(err, errInvalidPath):
 		c.JSON(400, gin.H{"error": "Invalid path"})
+	case errors.Is(err, ErrInvalidSize):
+		c.JSON(400, gin.H{"error": "Invalid size"})
+	case errors.Is(err, ErrOutOfRange):
+		c.JSON(400, gin.H{"error": "Write exceeds the declared file size"})
 	case errors.Is(err, ErrInvalidSession):
 		c.JSON(403, gin.H{"error": "Invalid or expired session_id"})
 	case errors.Is(err, ErrSessionNotFound):

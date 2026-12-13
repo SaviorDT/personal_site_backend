@@ -550,7 +550,7 @@ If a *finished* file already exists at this path, starting a new upload overwrit
   "size": 10485760
 }
 ```
-- `size` (integer, required): Final size of the file, in bytes.
+- `size` (integer, required): Final size of the file, in bytes. At most 2^63-1.
 
 **Headers**:
 - `Cookie`: auth_token (optional) - Authentication cookie for user identification
@@ -567,6 +567,12 @@ If a *finished* file already exists at this path, starting a new upload overwrit
   ```json
   {
     "error": "Invalid request payload"
+  }
+  ```
+- `400 Bad Request`: `size` is too large
+  ```json
+  {
+    "error": "Invalid size"
   }
   ```
 - `500 Internal Server Error`: Failed to create upload session
@@ -589,7 +595,7 @@ Content-Type: application/json
 ---
 
 ### PUT /storage/file/*file_path
-**Description**: Write one segment of an in-progress upload at a given byte offset. There is no fixed chunk size or count — each call carries whatever range of bytes the client currently has (e.g. sized to its measured network speed) as a raw binary body, not multipart. Segments may be sent in any order and **in parallel**, as long as no two segments in flight overlap; the server tracks which byte ranges are still missing and reports completion once every byte has arrived.
+**Description**: Write one segment of an in-progress upload at a given byte offset. There is no fixed chunk size or count — each call carries whatever range of bytes the client currently has (e.g. sized to its measured network speed) as a raw binary body, not multipart. Segments may be sent in any order and **in parallel**, as long as no segment overlaps one already written or in flight; a rejected segment changes nothing on disk, and a segment that fails mid-transfer can be sent again. The server tracks which byte ranges are still missing and reports completion once every byte has arrived.
 
 **Path Parameters**:
 - `file_path` (string, required): The file path an upload session was started for
@@ -601,6 +607,7 @@ Content-Type: application/json
 **Body**: raw binary — the bytes for this segment (`offset` to `offset + length`)
 
 **Headers**:
+- `Content-Length` (required): Segment length. Chunked transfer encoding is not accepted.
 - `Cookie`: auth_token (optional) - Authentication cookie for user identification
 
 **Success Response (200)**:
@@ -623,6 +630,18 @@ or, on the call that supplies the last missing byte range:
     "error": "Missing session_id"
   }
   ```
+- `400 Bad Request`: The segment ends past the declared `size`
+  ```json
+  {
+    "error": "Write exceeds the declared file size"
+  }
+  ```
+- `411 Length Required`: No `Content-Length`
+  ```json
+  {
+    "error": "Content-Length is required"
+  }
+  ```
 - `403 Forbidden`: `session_id` doesn't match the active session for this path (wrong, or superseded by a newer `POST`)
   ```json
   {
@@ -635,7 +654,7 @@ or, on the call that supplies the last missing byte range:
     "error": "Upload session not found"
   }
   ```
-- `409 Conflict`: This segment overlaps a byte range that was already written
+- `409 Conflict`: This segment overlaps a byte range that was already written or is being written
   ```json
   {
     "error": "Write overlaps with already written data"

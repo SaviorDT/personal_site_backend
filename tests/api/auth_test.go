@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	authController "personal_site/controllers/auth"
@@ -38,6 +39,18 @@ func TestAuth(t *testing.T) {
 		assert.Equal(t, models.AuthProviderPassword, user.Provider, "User provider should be 'password'")
 		err2 := bcrypt.CompareHashAndPassword([]byte(user.Identifier), []byte("password123"))
 		assert.NoError(t, err2, "User password should match")
+	})
+
+	t.Run("Register limits nickname to 64 characters", func(t *testing.T) {
+		setup(t)
+		for length, want := range map[int]int{64: 200, 65: 400} {
+			w := httptest.NewRecorder()
+			req, _ := http.NewRequest(http.MethodPost, "/auth/register", strings.NewReader(
+				fmt.Sprintf(`{"email":"nick%d@example.com","password":"password123","nickname":"%s"}`,
+					length, strings.Repeat("名", length))))
+			router.ServeHTTP(w, req)
+			assert.Equal(t, want, w.Code, "length %d", length)
+		}
 	})
 
 	t.Run("Login", func(t *testing.T) {
@@ -82,6 +95,7 @@ func TestAuth(t *testing.T) {
 		}
 		assert.NotNil(t, authCookie, "auth_token cookie should be set")
 		assert.NotEmpty(t, authCookie.Value, "Token should not be empty")
+		assert.Equal(t, http.SameSiteLaxMode, authCookie.SameSite)
 	})
 
 	t.Run("Change Password", func(t *testing.T) {

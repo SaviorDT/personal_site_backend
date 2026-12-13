@@ -17,7 +17,7 @@
 **Request Body Schema**:
 - `email` (string, required): User's email address (must be valid email format)
 - `password` (string, required): User's password (minimum 8 characters)
-- `nickname` (string, required): User's display name
+- `nickname` (string, required): User's display name (maximum 64 characters)
 
 **Success Response (200)**:
 ```json
@@ -46,7 +46,7 @@
 ---
 
 ### POST /auth/login
-**Description**: Login with email and password. Sets an `auth_token` HTTP-only cookie for the session.
+**Description**: Login with email and password. Sets an `auth_token` cookie for the session (`HttpOnly`, `Secure`, `SameSite=Lax`), so the frontend must be on the same site as the API.
 
 **Request Body**:
 ```json

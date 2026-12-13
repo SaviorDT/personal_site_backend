@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"gorm.io/gorm"
@@ -51,6 +52,14 @@ type User struct {
 	// Verified means ownership of Email has been proven. See docs/adr/0001-verify-email-on-get.md
 	// before using it as a trust anchor.
 	Verified bool `gorm:"not null;default:false"`
+}
+
+// MarshalJSON allowlists public fields, so new fields stay private by default.
+func (u User) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		ID       uint
+		Nickname string
+	}{u.ID, u.Nickname})
 }
 
 func (u *User) BeforeSave(tx *gorm.DB) (err error) {

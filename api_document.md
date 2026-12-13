@@ -1018,160 +1018,185 @@ All endpoints return appropriate HTTP status codes:
 
 ## Reurl APIs
 
-**Description**:
-The Reurl APIs allow users to create, manage, and use short URL redirects. Users can create short keys that redirect to target URLs with optional expiration times. Keys are automatically generated using a short base62 encoding. Regular users can only manage their own reurls, while admins can manage all reurls.
+Short URL redirects. Regular users manage their own reurls; admins manage all of them.
 
-### GET /reurl
-**Description**: List reurls owned by the authenticated user. Admins see all reurls.
+### Reurl object
 
-**Headers**:
-- `Cookie`: auth_token (required) - Authentication cookie
+Successful responses (except delete and redirect) wrap it in `data`.
 
-**Success Response (200)**:
 ```json
-[
-  {
-    "id": 1,
-    "key": "abc123",
-    "target_url": "https://example.com",
-    "expires_at": "2025-11-17T10:00:00Z",
-    "owner_id": 1,
-    "created_at": "2025-11-10T10:00:00Z",
-    "updated_at": "2025-11-10T10:00:00Z"
+{
+  "ID": 1,
+  "CreatedAt": "2025-11-10T10:00:00Z",
+  "UpdatedAt": "2025-11-10T10:00:00Z",
+  "DeletedAt": null,
+  "key": "abc123",
+  "target_url": "https://example.com",
+  "expires_at": "2025-11-17T10:00:00Z",
+  "owner_id": 1,
+  "owner": {
+    "ID": 1,
+    "Nickname": "alice"
   }
-]
+}
 ```
 
-**Response Schema**:
-- Array of reurl objects:
-  - `id` (uint): Reurl ID
-  - `key` (string): Short key for redirect
-  - `target_url` (string): Destination URL
-  - `expires_at` (string, nullable): Expiration timestamp (ISO 8601)
-  - `owner_id` (uint): Owner user ID
-  - `created_at` (string): Creation timestamp
-  - `updated_at` (string): Last update timestamp
+- `ID` (uint): Reurl ID
+- `CreatedAt`, `UpdatedAt` (string): RFC 3339 timestamps
+- `DeletedAt` (null): Always `null` in responses
+- `key` (string): Short key for redirect
+- `target_url` (string): Destination URL
+- `expires_at` (string, nullable): `null` means it never expires
+- `owner_id` (uint): Owner user ID
+- `owner` (object): `ID` and `Nickname` of the owner. Only filled by `GET /reurl` (admins) and `GET /reurl/:id`; elsewhere it is `{"ID": 0, "Nickname": ""}`, so use `owner_id`.
+
+---
+
+### GET /reurl
+List the caller's reurls. Admins see all reurls.
+
+**Headers**:
+- `Cookie`: auth_token (required)
+
+**Success Response (200)**: `owner` is filled for admins only.
+
+```json
+{
+  "data": [
+    {
+      "ID": 1,
+      "CreatedAt": "2025-11-10T10:00:00Z",
+      "UpdatedAt": "2025-11-10T10:00:00Z",
+      "DeletedAt": null,
+      "key": "abc123",
+      "target_url": "https://example.com",
+      "expires_at": "2025-11-17T10:00:00Z",
+      "owner_id": 1,
+      "owner": {
+        "ID": 1,
+        "Nickname": "alice"
+      }
+    }
+  ]
+}
+```
 
 **Error Responses**:
-- `401 Unauthorized`: Missing or invalid authentication
-  ```json
-  {
-    "error": "Unauthorized"
-  }
-  ```
+
+| Status | `error` | When |
+|---|---|---|
+| 401 | `Authorization cookie is required` | No `auth_token` cookie |
+| 401 | `Invalid or expired token` | Bad token; also returns `details` |
+| 500 | `db error` | Database failure; also returns `details` |
 
 ---
 
 ### POST /reurl
-**Description**: Create a new reurl with auto-generated key
+Create a reurl.
+
+**Headers**:
+- `Cookie`: auth_token (required)
 
 **Request Body**:
 ```json
 {
   "target_url": "https://example.com",
   "expires_in": "7d",
-  "key": "123"
+  "key": "abc123"
 }
 ```
 
-**Request Body Schema**:
-- `target_url` (string, required): The URL to redirect to (must be valid URL)
-- `expires_in` (string, optional): Expiration duration. Allowed values: "1h", "12h", "1d", "7d", "30d", "365d". Defaults to "7d"
-- `key` (string, optional): Everyone including who not authrized can access the reurl record by a key. The server will generate a key if not found in request body.
-
-**Headers**:
-- `Cookie`: auth_token (required) - Authentication cookie
+- `target_url` (string, required): Destination. **The format is not validated.**
+- `expires_in` (string, optional): `"1h"`, `"12h"`, `"1d"`, `"7d"`, `"30d"`, `"365d"`, or `""` for no expiry. Defaults to `"7d"`.
+- `key` (string, optional): Public lookup key; generated if omitted or empty.
 
 **Success Response (201)**:
+
 ```json
 {
-  "id": 1,
-  "key": "abc123",
-  "target_url": "https://example.com",
-  "expires_at": "2025-11-17T10:00:00Z",
-  "owner_id": 1,
-  "created_at": "2025-11-10T10:00:00Z",
-  "updated_at": "2025-11-10T10:00:00Z"
+  "data": {
+    "ID": 1,
+    "CreatedAt": "2025-11-10T10:00:00Z",
+    "UpdatedAt": "2025-11-10T10:00:00Z",
+    "DeletedAt": null,
+    "key": "abc123",
+    "target_url": "https://example.com",
+    "expires_at": "2025-11-17T10:00:00Z",
+    "owner_id": 1,
+    "owner": {
+      "ID": 0,
+      "Nickname": ""
+    }
+  }
 }
 ```
 
 **Error Responses**:
-- `400 Bad Request`: Invalid input data
-  ```json
-  {
-    "error": "Key: 'CreateReurlRequest.TargetURL' Error:Field validation for 'TargetURL' failed on the 'url' tag"
-  }
-  ```
-- `400 Bad Request`: Invalid expires_in value
-  ```json
-  {
-    "error": "Invalid expires_in value"
-  }
-  ```
-- `401 Unauthorized`: Missing or invalid authentication
-  ```json
-  {
-    "error": "Unauthorized"
-  }
-  ```
-- `500 Internal Server Error`: Failed to generate key or create reurl
-  ```json
-  {
-    "error": "Failed to create reurl"
-  }
-  ```
+
+| Status | `error` | When |
+|---|---|---|
+| 401 | `Authorization cookie is required` | No `auth_token` cookie |
+| 401 | `Invalid or expired token` | Bad token; also returns `details` |
+| 400 | `invalid request` | Malformed body or missing `target_url`; also returns `details` |
+| 400 | `invalid expires_in value` |  |
+| 400 | `key already exists` |  |
+| 500 | `db error` | Database failure; also returns `details` |
+| 500 | `key generation failed` | Also returns `details` |
+| 500 | `failed to create reurl` | Also returns `details` |
 
 ---
 
 ### GET /reurl/:id
-**Description**: Get a specific reurl by ID. Users can only access their own reurls, admins can access any.
+Get one reurl. Owner or admin only.
 
 **Path Parameters**:
 - `id` (uint, required): Reurl ID
 
 **Headers**:
-- `Cookie`: auth_token (required) - Authentication cookie
+- `Cookie`: auth_token (required)
 
 **Success Response (200)**:
+
 ```json
 {
-  "id": 1,
-  "key": "abc123",
-  "target_url": "https://example.com",
-  "expires_at": "2025-11-17T10:00:00Z",
-  "owner_id": 1,
-  "created_at": "2025-11-10T10:00:00Z",
-  "updated_at": "2025-11-10T10:00:00Z"
+  "data": {
+    "ID": 1,
+    "CreatedAt": "2025-11-10T10:00:00Z",
+    "UpdatedAt": "2025-11-10T10:00:00Z",
+    "DeletedAt": null,
+    "key": "abc123",
+    "target_url": "https://example.com",
+    "expires_at": "2025-11-17T10:00:00Z",
+    "owner_id": 1,
+    "owner": {
+      "ID": 1,
+      "Nickname": "alice"
+    }
+  }
 }
 ```
 
 **Error Responses**:
-- `401 Unauthorized`: Missing or invalid authentication
-  ```json
-  {
-    "error": "Unauthorized"
-  }
-  ```
-- `403 Forbidden`: Attempting to access another user's reurl (non-admin)
-  ```json
-  {
-    "error": "Forbidden"
-  }
-  ```
-- `404 Not Found`: Reurl not found
-  ```json
-  {
-    "error": "Reurl not found"
-  }
-  ```
+
+| Status | `error` | When |
+|---|---|---|
+| 401 | `Authorization cookie is required` | No `auth_token` cookie |
+| 401 | `Invalid or expired token` | Bad token; also returns `details` |
+| 400 | `invalid id` | `id` is not a number |
+| 403 | `not allowed` | Not the owner and not an admin |
+| 404 | `not found` | No such reurl, or it has expired |
+| 500 | `db error` | Database failure; also returns `details` |
 
 ---
 
 ### PATCH /reurl/:id
-**Description**: Update a reurl. Users can only update their own reurls, admins can update any.
+Update a reurl. Owner or admin only. Omitted fields are unchanged.
 
 **Path Parameters**:
 - `id` (uint, required): Reurl ID
+
+**Headers**:
+- `Cookie`: auth_token (required)
 
 **Request Body**:
 ```json
@@ -1182,136 +1207,92 @@ The Reurl APIs allow users to create, manage, and use short URL redirects. Users
 }
 ```
 
-**Request Body Schema**:
-- `target_url` (string, optional): New target URL (must be valid URL if provided)
-- `expires_in` (string, optional): New expiration duration. Allowed values: "1h", "12h", "1d", "7d", "30d"
-- `key` (string, optional): Everyone including who not authrized can access the reurl record by a key.
-
-**Headers**:
-- `Cookie`: auth_token (required) - Authentication cookie
+- `target_url` (string, optional): **The format is not validated.**
+- `expires_in` (string, optional): Same values as `POST /reurl`, counted from now; `""` removes the expiry.
+- `key` (string, optional): New public lookup key.
 
 **Success Response (200)**:
+
 ```json
 {
-  "id": 1,
-  "key": "abc123",
-  "target_url": "https://new-example.com",
-  "expires_at": "2025-11-11T10:00:00Z",
-  "owner_id": 1,
-  "created_at": "2025-11-10T10:00:00Z",
-  "updated_at": "2025-11-10T10:00:00Z"
+  "data": {
+    "ID": 1,
+    "CreatedAt": "2025-11-10T10:00:00Z",
+    "UpdatedAt": "2025-11-10T10:00:00Z",
+    "DeletedAt": null,
+    "key": "new",
+    "target_url": "https://new-example.com",
+    "expires_at": "2025-11-17T10:00:00Z",
+    "owner_id": 1,
+    "owner": {
+      "ID": 0,
+      "Nickname": ""
+    }
+  }
 }
 ```
 
 **Error Responses**:
-- `400 Bad Request`: Invalid input data
-  ```json
-  {
-    "error": "Invalid expires_in value"
-  }
-  ```
-- `401 Unauthorized`: Missing or invalid authentication
-  ```json
-  {
-    "error": "Unauthorized"
-  }
-  ```
-- `403 Forbidden`: Attempting to update another user's reurl (non-admin)
-  ```json
-  {
-    "error": "Forbidden"
-  }
-  ```
-- `404 Not Found`: Reurl not found
-  ```json
-  {
-    "error": "Reurl not found"
-  }
-  ```
-- `500 Internal Server Error`: Failed to update reurl
-  ```json
-  {
-    "error": "Failed to update reurl"
-  }
-  ```
+
+| Status | `error` | When |
+|---|---|---|
+| 401 | `Authorization cookie is required` | No `auth_token` cookie |
+| 401 | `Invalid or expired token` | Bad token; also returns `details` |
+| 400 | `invalid id` | `id` is not a number |
+| 403 | `not allowed` | Not the owner and not an admin |
+| 404 | `not found` | No such reurl, or it has expired |
+| 400 | `invalid request` | Malformed body; also returns `details` |
+| 400 | `invalid expires_in value` |  |
+| 400 | `key already exists` |  |
+| 500 | `db error` | Database failure; also returns `details` |
+| 500 | `failed to update` | Also returns `details` |
 
 ---
 
 ### DELETE /reurl/:id
-**Description**: Delete a reurl. Users can only delete their own reurls, admins can delete any.
+Delete a reurl. Owner or admin only.
 
 **Path Parameters**:
 - `id` (uint, required): Reurl ID
 
 **Headers**:
-- `Cookie`: auth_token (required) - Authentication cookie
+- `Cookie`: auth_token (required)
 
 **Success Response (200)**:
 ```json
 {
-  "message": "Reurl deleted successfully"
+  "success": true
 }
 ```
 
 **Error Responses**:
-- `401 Unauthorized`: Missing or invalid authentication
-  ```json
-  {
-    "error": "Unauthorized"
-  }
-  ```
-- `403 Forbidden`: Attempting to delete another user's reurl (non-admin)
-  ```json
-  {
-    "error": "Forbidden"
-  }
-  ```
-- `404 Not Found`: Reurl not found
-  ```json
-  {
-    "error": "Reurl not found"
-  }
-  ```
-- `500 Internal Server Error`: Failed to delete reurl
-  ```json
-  {
-    "error": "Failed to delete reurl"
-  }
-  ```
+
+| Status | `error` | When |
+|---|---|---|
+| 401 | `Authorization cookie is required` | No `auth_token` cookie |
+| 401 | `Invalid or expired token` | Bad token; also returns `details` |
+| 400 | `invalid id` | `id` is not a number |
+| 403 | `not allowed` | Not the owner and not an admin |
+| 404 | `not found` | No such reurl, or it has expired |
+| 500 | `db error` | Database failure; also returns `details` |
+| 500 | `failed to delete` | Also returns `details` |
 
 ---
 
 ### GET /reurl/redirect/:key
-**Description**: Redirect to the target URL using the short key. This endpoint is public and does not require authentication.
+Public redirect, no authentication.
 
 **Path Parameters**:
-- `key` (string, required): Short key for the reurl
+- `key` (string, required): Short key
 
-**Success Response (302)**:
-- Redirects to the target URL with 302 Found status
+**Success Response (302)**: `Location` is the `target_url`.
 
 **Error Responses**:
-- `404 Not Found`: Reurl not found or expired
-  ```json
-  {
-    "error": "Reurl not found or expired"
-  }
-  ```
 
-**Example**:
-```bash
-GET /reurl/redirect/abc123
-# Redirects to https://example.com
-```
-
----
-
-## Reurl Notes
-
-- Expired reurls are not accessible and will return 404 on redirect
-- Users can only manage their own reurls unless they have admin role
-- The redirect endpoint is public and can be shared freely
-- Expiration times are calculated from creation/update time
+| Status | `error` | When |
+|---|---|---|
+| 404 | `not found` | No such key, or it has expired |
+| 500 | `db error` | Database failure; also returns `details` |
 
 ---
 

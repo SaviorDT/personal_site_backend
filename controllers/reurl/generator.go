@@ -12,12 +12,11 @@ const maxGeneratedKeyLength = 3
 const invalidGeneratedKeyVal = 62*62*62
 
 func base62CharToValue(c byte) uint {
-	var ret = base62Rev[c]
-	if ret == -1 {
+	if c >= 128 || base62Rev[c] == -1 {
 		fmt.Errorf("invalid base62 character: %c", c)
 		return invalidGeneratedKeyVal
 	}
-	return uint(ret)
+	return uint(base62Rev[c])
 }
 
 func base62ValueToChar(v uint) byte {

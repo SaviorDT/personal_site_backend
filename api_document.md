@@ -1126,9 +1126,9 @@ Create a reurl.
 }
 ```
 
-- `target_url` (string, required): Destination. **The format is not validated.**
+- `target_url` (string, required): Destination. Absolute `http` or `https` URL with a host, at most 2048 bytes.
 - `expires_in` (string, optional): `"1h"`, `"12h"`, `"1d"`, `"7d"`, `"30d"`, `"365d"`, or `""` for no expiry. Defaults to `"7d"`.
-- `key` (string, optional): Public lookup key; generated if omitted or empty.
+- `key` (string, optional): Public lookup key; generated if omitted or empty. 1–64 characters: letters and digits of any script, `-`, `_` (combining marks allowed after the first character).
 
 **Success Response (201)**:
 
@@ -1159,6 +1159,8 @@ Create a reurl.
 | 401 | `Invalid or expired token` | Bad token; also returns `details` |
 | 400 | `invalid request` | Malformed body or missing `target_url`; also returns `details` |
 | 400 | `invalid expires_in value` |  |
+| 400 | `invalid target_url` |  |
+| 400 | `invalid key` |  |
 | 400 | `key already exists` |  |
 | 500 | `db error` | Database failure; also returns `details` |
 | 500 | `key generation failed` | Also returns `details` |
@@ -1227,9 +1229,9 @@ Update a reurl. Owner or admin only. Omitted fields are unchanged.
 }
 ```
 
-- `target_url` (string, optional): **The format is not validated.**
+- `target_url` (string, optional): Absolute `http` or `https` URL with a host, at most 2048 bytes.
 - `expires_in` (string, optional): Same values as `POST /reurl`, counted from now; `""` removes the expiry.
-- `key` (string, optional): New public lookup key.
+- `key` (string, optional): New public lookup key. 1–64 characters: letters and digits of any script, `-`, `_` (combining marks allowed after the first character). An empty string is rejected.
 
 **Success Response (200)**:
 
@@ -1263,6 +1265,8 @@ Update a reurl. Owner or admin only. Omitted fields are unchanged.
 | 404 | `not found` | No such reurl, or it has expired |
 | 400 | `invalid request` | Malformed body; also returns `details` |
 | 400 | `invalid expires_in value` |  |
+| 400 | `invalid target_url` |  |
+| 400 | `invalid key` |  |
 | 400 | `key already exists` |  |
 | 500 | `db error` | Database failure; also returns `details` |
 | 500 | `failed to update` | Also returns `details` |
@@ -1311,7 +1315,7 @@ Public redirect, no authentication.
 
 | Status | `error` | When |
 |---|---|---|
-| 404 | `not found` | No such key, or it has expired |
+| 404 | `not found` | No such key, it has expired, or its stored `target_url` is not a valid `http(s)` URL |
 | 500 | `db error` | Database failure; also returns `details` |
 
 ---

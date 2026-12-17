@@ -31,13 +31,18 @@ func (m mailRouter) RegisterRoutes(r *gin.RouterGroup, _ *gorm.DB) {
 	secret := get("RESEND_WEBHOOK_SECRET")
 	forwardFrom := get("MAIL_FORWARD_FROM")
 	forwardTo := get("MAIL_FORWARD_TO")
+	// Optional: without it the notice simply has no Inbox Link.
+	viewURLTemplate, err := config.GetVariableAsString("MAIL_VIEW_URL_TEMPLATE")
+	if err != nil {
+		log.Print("mail: MAIL_VIEW_URL_TEMPLATE not set; forward notices will have no link")
+	}
 	if len(missing) > 0 {
 		log.Printf("mail: not set: %v; mail webhook/forwarding will not work properly", missing)
 	}
 
 	webhook := mailController.NewWebhookController(
 		mailController.NewResendWebhookVerifier(secret),
-		mailController.NewForwarder(m.mailClient, forwardFrom, forwardTo),
+		mailController.NewForwarder(m.mailClient, forwardFrom, forwardTo, viewURLTemplate),
 	)
 	r.POST("/webhook/resend", webhook.HandleResend)
 }

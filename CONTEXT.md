@@ -13,8 +13,12 @@ An email the site sends to someone else through Resend.
 _Avoid_: Sent email, outgoing mail
 
 **Forwarding**:
-Re-sending every Inbound Email to one fixed recipient, with the original sender kept as the reply address.
+Notifying one fixed recipient of every Inbound Email with a short notice that shows the original sender, the recipient addresses, the subject, how many attachments it had, and its Inbox Link. The notice never carries the original body or attachments, and it has no reply address.
 _Avoid_: Relay, redirect
+
+**Inbox Link**:
+A link in a Forwarding notice that opens that Inbound Email in the Resend dashboard, where only a logged-in owner can read it.
+_Avoid_: Share link, view link
 
 ## Accounts
 

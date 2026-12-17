@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"html"
 	"net/mail"
+	"net/url"
 	"strings"
 
 	"github.com/resend/resend-go/v4"
@@ -14,17 +15,21 @@ import (
 
 var errForwardNotConfigured = errors.New("mail forwarding is not configured (MAIL_FORWARD_FROM / MAIL_FORWARD_TO)")
 
-// forwarder forwards every Inbound Email to one fixed recipient.
+// forwarder notifies one fixed recipient of every Inbound Email. It sends a
+// short notice, never the original body or attachments: those can carry
+// phishing links or malware, and the owner reads the mail in Resend instead.
 type forwarder struct {
 	client MailClient
 	from   string // verified sender address; Resend cannot send as the original sender
 	to     string
+	// viewURLTemplate builds the Inbox Link; "{id}" is replaced by the email id.
+	viewURLTemplate string
 }
 
-// NewForwarder returns the InboundEmailHandler that forwards each Inbound Email
-// to `to`, sent from `from`. The original sender goes into Reply-To.
-func NewForwarder(client MailClient, from, to string) InboundEmailHandler {
-	return &forwarder{client: client, from: from, to: to}
+// NewForwarder returns the InboundEmailHandler that notifies `to` of each
+// Inbound Email, sent from `from`. An empty viewURLTemplate omits the Inbox Link.
+func NewForwarder(client MailClient, from, to, viewURLTemplate string) InboundEmailHandler {
+	return &forwarder{client: client, from: from, to: to, viewURLTemplate: viewURLTemplate}
 }
 
 func (f *forwarder) Handle(ctx context.Context, event WebhookEvent) error {
@@ -51,29 +56,15 @@ func (f *forwarder) Handle(ctx context.Context, event WebhookEvent) error {
 		return fmt.Errorf("fetch received email: %w", err)
 	}
 
-	// Attachments are passed by download URL, so Resend fetches them itself.
-	var attachments []*resend.Attachment
-	for _, a := range email.Attachments {
-		att, err := f.client.GetReceivedAttachment(ctx, data.EmailID, a.Id)
-		if err != nil {
-			return fmt.Errorf("fetch attachment: %w", err)
-		}
-		attachments = append(attachments, &resend.Attachment{
-			Path:        att.DownloadUrl,
-			Filename:    att.Filename,
-			ContentType: att.ContentType,
-			ContentId:   att.ContentId,
-		})
-	}
-
+	subject := singleLine(email.Subject)
+	text, htmlBody := forwardBodies(email, subject, f.inboxLink(data.EmailID))
 	req := &resend.SendEmailRequest{
-		From:        f.from,
-		To:          []string{f.to},
-		Subject:     singleLine(email.Subject),
-		ReplyTo:     singleLine(replyToOf(email)),
-		Attachments: attachments,
+		From:    f.from,
+		To:      []string{f.to},
+		Subject: subject,
+		Text:    text,
+		Html:    htmlBody,
 	}
-	req.Text, req.Html = forwardBodies(email)
 
 	// email_id as idempotency key: a webhook retry never forwards twice.
 	if err := f.client.SendEmail(ctx, req, "forward-"+data.EmailID); err != nil {
@@ -82,43 +73,38 @@ func (f *forwarder) Handle(ctx context.Context, event WebhookEvent) error {
 	return nil
 }
 
-func replyToOf(email *resend.ReceivedEmail) string {
-	if len(email.ReplyTo) > 0 && email.ReplyTo[0] != "" {
-		return email.ReplyTo[0]
+// inboxLink returns the Inbox Link, or "" when no template is configured.
+// The id comes from the webhook payload, so it is path-escaped.
+func (f *forwarder) inboxLink(emailID string) string {
+	if f.viewURLTemplate == "" {
+		return ""
 	}
-	return email.From
+	return strings.ReplaceAll(f.viewURLTemplate, "{id}", url.PathEscape(emailID))
 }
 
-// forwardBodies prepends the original sender info (which a forward would
-// otherwise lose) to the original text/html bodies.
-func forwardBodies(email *resend.ReceivedEmail) (text, htmlBody string) {
+// forwardBodies builds the notice. Header values come from the outside world:
+// they are escaped in HTML and stripped of line breaks in text.
+func forwardBodies(email *resend.ReceivedEmail, subject, link string) (text, htmlBody string) {
 	fields := [][2]string{
-		{"From", email.From},
-		{"To", strings.Join(email.To, ", ")},
+		{"From", singleLine(email.From)},
+		{"To", singleLine(strings.Join(email.To, ", "))},
+		{"Subject", subject},
 	}
-	if len(email.Cc) > 0 {
-		fields = append(fields, [2]string{"Cc", strings.Join(email.Cc, ", ")})
+	if n := len(email.Attachments); n > 0 {
+		fields = append(fields, [2]string{"Attachments", fmt.Sprintf("%d", n)})
 	}
-	fields = append(fields, [2]string{"Date", email.CreatedAt})
 
 	var t, h strings.Builder
-	h.WriteString(`<div style="border-bottom:1px solid #ccc;margin-bottom:12px;padding-bottom:8px;color:#555">`)
-	t.WriteString("---------- Forwarded message ----------\n")
 	for _, f := range fields {
 		t.WriteString(f[0] + ": " + f[1] + "\n")
-		// Header values come from the outside world: escape them in HTML.
 		h.WriteString("<div><b>" + f[0] + ":</b> " + html.EscapeString(f[1]) + "</div>")
 	}
-	t.WriteString("\n")
-	h.WriteString("</div>")
-
-	if email.Html != "" {
-		htmlBody = h.String() + email.Html
+	if link != "" {
+		t.WriteString("\n" + link + "\n")
+		escaped := html.EscapeString(link)
+		h.WriteString(`<p><a href="` + escaped + `">` + escaped + `</a></p>`)
 	}
-	if email.Text != "" || email.Html == "" {
-		text = t.String() + email.Text
-	}
-	return text, htmlBody
+	return t.String(), h.String()
 }
 
 // sameAddress compares two addresses, tolerating `Name <addr>` form and case.

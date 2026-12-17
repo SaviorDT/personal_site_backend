@@ -1342,7 +1342,7 @@ Public redirect, no authentication.
 ## Mail APIs
 
 ### POST /mail/webhook/resend
-**Description**: Receives webhook events from Resend. It is called by Resend, not by clients. It does **not** use JWT; requests are authenticated by the Svix signature (`RESEND_WEBHOOK_SECRET`). Currently only `email.received` (an Inbound Email) is handled: it is forwarded to the recipient in `MAIL_FORWARD_TO`. Other event types are acknowledged and ignored.
+**Description**: Receives webhook events from Resend. It is called by Resend, not by clients. It does **not** use JWT; requests are authenticated by the Svix signature (`RESEND_WEBHOOK_SECRET`). Currently only `email.received` (an Inbound Email) is handled: a notice is sent to the recipient in `MAIL_FORWARD_TO`. Other event types are acknowledged and ignored.
 
 **Headers (set by Resend, required)**:
 - `svix-id`
@@ -1373,6 +1373,6 @@ Unsupported event types return `{ "message": "ignored" }` with 200 so Resend doe
 ## Mail Notes
 
 - Body size and rate limiting for this endpoint rely on the Nginx reverse proxy.
-- Forwarding: each Inbound Email is re-sent from `MAIL_FORWARD_FROM` to `MAIL_FORWARD_TO` with the original sender in `Reply-To`, the original subject, a short block of the original From/To/Cc/Date above the body, and attachments passed by download URL.
+- Forwarding: each Inbound Email produces a short notice from `MAIL_FORWARD_FROM` to `MAIL_FORWARD_TO` with the original From, To and subject, the attachment count, and an Inbox Link built from `MAIL_VIEW_URL_TEMPLATE` (`{id}` is the email id; the link is omitted when unset). The original body and attachments are never forwarded, and there is no `Reply-To`.
 - Retries are safe: the forward uses the email id as Resend idempotency key, so one Inbound Email is forwarded at most once.
 - Mail whose sender is `MAIL_FORWARD_FROM` is ignored to prevent forwarding loops.

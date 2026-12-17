@@ -24,10 +24,6 @@ func (noMail) GetReceivedEmail(context.Context, string) (*resend.ReceivedEmail, 
 	return nil, errors.New("not used")
 }
 
-func (noMail) GetReceivedAttachment(context.Context, string, string) (*resend.EmailAttachment, error) {
-	return nil, errors.New("not used")
-}
-
 func (noMail) SendEmail(context.Context, *resend.SendEmailRequest, string) error { return nil }
 
 func setup(t *testing.T) {

@@ -213,7 +213,7 @@ or, if the user is already verified (nothing is sent):
 
 **Notes**:
 - Repeated requests within the same 5-minute window send the same email (same idempotency key), so a double click does not send two.
-- Rate limiting relies on the Nginx reverse proxy; the backend does not limit this endpoint.
+- This endpoint has no rate limit: neither the backend nor the Caddy reverse proxy enforces one.
 
 ---
 
@@ -1372,7 +1372,7 @@ Unsupported event types return `{ "message": "ignored" }` with 200 so Resend doe
 
 ## Mail Notes
 
-- Body size and rate limiting for this endpoint rely on the Nginx reverse proxy.
+- This endpoint has no body-size or rate limit: neither the backend nor the Caddy reverse proxy enforces one.
 - Forwarding: each Inbound Email produces a short notice from `MAIL_FORWARD_FROM` to `MAIL_FORWARD_TO` with the original From, To and subject, the attachment count, and an Inbox Link built from `MAIL_VIEW_URL_TEMPLATE` (`{id}` is the email id; the link is omitted when unset). The original body and attachments are never forwarded, and there is no `Reply-To`.
 - Retries are safe: the forward uses the email id as Resend idempotency key, so one Inbound Email is forwarded at most once.
 - Mail whose sender is `MAIL_FORWARD_FROM` is ignored to prevent forwarding loops.

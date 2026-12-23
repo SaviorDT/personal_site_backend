@@ -50,7 +50,8 @@ func NewWebhookController(verifier WebhookVerifier, inbound InboundEmailHandler)
 // HandleResend serves POST /mail/webhook/resend. It is authenticated by the
 // Svix signature instead of JWT, because Resend cannot send a JWT.
 //
-// Body size and rate limiting are deliberately left to the Nginx reverse proxy.
+// Body size and rate limits are deliberately deferred: nothing enforces them yet,
+// neither here nor in the Caddy reverse proxy.
 func (w *WebhookController) HandleResend(c *gin.Context) {
 	// The signature covers the exact bytes sent, so read the raw body and
 	// only parse it after verification.

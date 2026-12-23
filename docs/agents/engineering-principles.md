@@ -31,8 +31,8 @@ Every change must weigh these three. The default order when they conflict is sec
 
 ## Deployment facts and deferred work
 
-- All production traffic goes through an **Nginx** reverse proxy, which already does rate limiting.
-- **Backend rate limiting and request-size limits are deliberately deferred** by the owner (to be implemented together later). Do not add them unless asked. When you add a high-abuse-risk endpoint (mail, upload, auth), mention that it relies on Nginx for these limits so the gap stays visible.
+- All production traffic goes through a **Caddy** reverse proxy with a plain proxy configuration: it does no rate limiting and sets no request-size limit.
+- **Backend rate limiting and request-size limits are deliberately deferred** by the owner (to be implemented together later). Do not add them unless asked. When you add a high-abuse-risk endpoint (mail, upload, auth), mention that nothing enforces these limits yet so the gap stays visible.
 
 ## How agents should apply this
 

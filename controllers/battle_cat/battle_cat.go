@@ -2,6 +2,7 @@ package battlecat
 
 import (
 	"fmt"
+	"log/slog"
 	"personal_site/models"
 	"sort"
 	"strings"
@@ -37,7 +38,9 @@ func FilterLevels(c *gin.Context, db *gorm.DB) {
 
 	var collections []levelCollection
 	var allPossibleLevels []models.BattleCatLevel
-	db.Where("stage = ?", req.Stage).Find(&allPossibleLevels)
+	if err := db.Where("stage = ?", req.Stage).Find(&allPossibleLevels).Error; err != nil {
+		slog.ErrorContext(c.Request.Context(), "filter battle cat levels: query failed", "error", err)
+	}
 
 	if len(req.Enemies) >= 3 {
 		permuteFindLevels3(req.Enemies, &collections, allPossibleLevels)

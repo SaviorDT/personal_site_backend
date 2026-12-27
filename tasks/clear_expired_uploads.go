@@ -1,7 +1,6 @@
 package tasks
 
 import (
-	"log"
 	"time"
 
 	"personal_site/controllers/storage"
@@ -11,10 +10,7 @@ import (
 func ClearExpiredUploads() {
 	go func() {
 		for {
-			purged := storage.DefaultStorageManager.PurgeExpiredUploads(time.Hour)
-			for _, key := range purged {
-				log.Println("[ClearExpiredUploads] purged expired upload session:", key)
-			}
+			storage.DefaultStorageManager.PurgeExpiredUploads(time.Hour)
 			time.Sleep(time.Hour)
 		}
 	}()

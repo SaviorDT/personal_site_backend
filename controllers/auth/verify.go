@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -59,12 +59,17 @@ func (v *VerificationController) SendVerification(ctx context.Context, user mode
 	}
 
 	link := computeRedirectURL(apipaths.VerifyPath) + "?" + url.Values{"token": {token}}.Encode()
-	return v.mailer.SendVerificationEmail(ctx, mailController.VerificationEmail{
+	err = v.mailer.SendVerificationEmail(ctx, mailController.VerificationEmail{
 		To:             user.Email,
 		Link:           link,
 		ValidFor:       verifyTokenTTL(),
 		IdempotencyKey: fmt.Sprintf("verify-%d-%d", user.ID, bucket.Unix()),
 	})
+	if err != nil {
+		return err
+	}
+	slog.InfoContext(ctx, "verification email sent", "event", "mail.verification_sent", "user_id", user.ID)
+	return nil
 }
 
 // Verify is the target of the Verification Link. It marks the user Verified
@@ -77,6 +82,7 @@ func (v *VerificationController) Verify(c *gin.Context) {
 	// Check config first so a misconfigured server changes nothing.
 	target, err := verifyRedirectBase()
 	if err != nil {
+		slog.ErrorContext(c.Request.Context(), "verify email: not configured", "error", err)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Email verification is not configured"})
 		return
 	}
@@ -90,7 +96,7 @@ func (v *VerificationController) Verify(c *gin.Context) {
 		redirectVerifyResult(c, target, verifyReasonInvalid)
 		return
 	case err != nil:
-		log.Printf("verify: token check failed: %v", err)
+		slog.ErrorContext(c.Request.Context(), "verify email: token check failed", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to verify"})
 		return
 	}
@@ -101,6 +107,7 @@ func (v *VerificationController) Verify(c *gin.Context) {
 			redirectVerifyResult(c, target, verifyReasonNotFound)
 			return
 		}
+		slog.ErrorContext(c.Request.Context(), "verify email: load user failed", "error", err, "user_id", userID)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to verify"})
 		return
 	}
@@ -108,9 +115,11 @@ func (v *VerificationController) Verify(c *gin.Context) {
 	// Already verified counts as success, so opening the link twice is harmless.
 	if !user.Verified {
 		if err := v.db.Model(&user).Update("verified", true).Error; err != nil {
+			slog.ErrorContext(c.Request.Context(), "verify email: mark user verified failed", "error", err, "user_id", user.ID)
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to verify"})
 			return
 		}
+		slog.InfoContext(c.Request.Context(), "email verified", "event", "auth.email_verified", "user_id", user.ID)
 	}
 	redirectVerifyResult(c, target, "")
 }
@@ -130,6 +139,7 @@ func (v *VerificationController) Request(c *gin.Context) {
 			c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
 			return
 		}
+		slog.ErrorContext(c.Request.Context(), "request verification email: load user failed", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to find user"})
 		return
 	}
@@ -146,9 +156,10 @@ func (v *VerificationController) Request(c *gin.Context) {
 	case errors.Is(err, errNoDeliverableEmail):
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Account has no email address that can receive mail"})
 	case errors.Is(err, mailController.ErrVerificationNotConfigured):
+		slog.ErrorContext(c.Request.Context(), "request verification email: not configured", "error", err)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Verification email is not configured"})
 	default:
-		log.Printf("verify-request: send failed for user %d: %v", user.ID, err)
+		slog.ErrorContext(c.Request.Context(), "request verification email: send failed", "error", err)
 		c.JSON(http.StatusBadGateway, gin.H{"error": "Failed to send verification email"})
 	}
 }
@@ -196,7 +207,7 @@ func sendVerificationBestEffort(ctx context.Context, sender VerificationSender, 
 		return false
 	}
 	if err := sender.SendVerification(ctx, user); err != nil {
-		log.Printf("verification email for user %d not sent: %v", user.ID, err)
+		slog.WarnContext(ctx, "verification email not sent", "error", err, "user_id", user.ID)
 		return false
 	}
 	return true

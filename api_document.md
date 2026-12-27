@@ -36,6 +36,12 @@
     "error": "Key: 'registerRequest.Email' Error:Field validation for 'Email' failed on the 'required' tag"
   }
   ```
+- `409 Conflict`: The email already belongs to a password account
+  ```json
+  {
+    "error": "Email already registered"
+  }
+  ```
 - `500 Internal Server Error`: Server error during registration
   ```json
   {
@@ -1045,7 +1051,10 @@ All endpoints return appropriate HTTP status codes:
 - `400`: Bad Request (validation errors)
 - `401`: Unauthorized (authentication required or failed)
 - `403`: Forbidden (insufficient permissions)
+- `409`: Conflict (e.g. email already registered)
 - `500`: Internal Server Error
+
+Server errors and authentication failures return only a generic `error`; the cause is in the server log. Every response has an `X-Request-ID` header (readable by the frontend through CORS) that identifies the request in that log.
 
 ## Notes
 
@@ -1125,8 +1134,8 @@ List the caller's reurls. Admins see all reurls.
 | Status | `error` | When |
 |---|---|---|
 | 401 | `Authorization cookie is required` | No `auth_token` cookie |
-| 401 | `Invalid or expired token` | Bad token; also returns `details` |
-| 500 | `db error` | Database failure; also returns `details` |
+| 401 | `Invalid or expired token` | Bad token |
+| 500 | `db error` | Database failure |
 
 ---
 
@@ -1175,15 +1184,15 @@ Create a reurl.
 | Status | `error` | When |
 |---|---|---|
 | 401 | `Authorization cookie is required` | No `auth_token` cookie |
-| 401 | `Invalid or expired token` | Bad token; also returns `details` |
+| 401 | `Invalid or expired token` | Bad token |
 | 400 | `invalid request` | Malformed body or missing `target_url`; also returns `details` |
 | 400 | `invalid expires_in value` |  |
 | 400 | `invalid target_url` |  |
 | 400 | `invalid key` |  |
 | 400 | `key already exists` |  |
-| 500 | `db error` | Database failure; also returns `details` |
-| 500 | `key generation failed` | Also returns `details` |
-| 500 | `failed to create reurl` | Also returns `details` |
+| 500 | `db error` | Database failure |
+| 500 | `key generation failed` |  |
+| 500 | `failed to create reurl` |  |
 
 ---
 
@@ -1222,11 +1231,11 @@ Get one reurl. Owner or admin only.
 | Status | `error` | When |
 |---|---|---|
 | 401 | `Authorization cookie is required` | No `auth_token` cookie |
-| 401 | `Invalid or expired token` | Bad token; also returns `details` |
+| 401 | `Invalid or expired token` | Bad token |
 | 400 | `invalid id` | `id` is not a number |
 | 403 | `not allowed` | Not the owner and not an admin |
 | 404 | `not found` | No such reurl, or it has expired |
-| 500 | `db error` | Database failure; also returns `details` |
+| 500 | `db error` | Database failure |
 
 ---
 
@@ -1278,7 +1287,7 @@ Update a reurl. Owner or admin only. Omitted fields are unchanged.
 | Status | `error` | When |
 |---|---|---|
 | 401 | `Authorization cookie is required` | No `auth_token` cookie |
-| 401 | `Invalid or expired token` | Bad token; also returns `details` |
+| 401 | `Invalid or expired token` | Bad token |
 | 400 | `invalid id` | `id` is not a number |
 | 403 | `not allowed` | Not the owner and not an admin |
 | 404 | `not found` | No such reurl, or it has expired |
@@ -1287,8 +1296,8 @@ Update a reurl. Owner or admin only. Omitted fields are unchanged.
 | 400 | `invalid target_url` |  |
 | 400 | `invalid key` |  |
 | 400 | `key already exists` |  |
-| 500 | `db error` | Database failure; also returns `details` |
-| 500 | `failed to update` | Also returns `details` |
+| 500 | `db error` | Database failure |
+| 500 | `failed to update` |  |
 
 ---
 
@@ -1313,12 +1322,12 @@ Delete a reurl. Owner or admin only.
 | Status | `error` | When |
 |---|---|---|
 | 401 | `Authorization cookie is required` | No `auth_token` cookie |
-| 401 | `Invalid or expired token` | Bad token; also returns `details` |
+| 401 | `Invalid or expired token` | Bad token |
 | 400 | `invalid id` | `id` is not a number |
 | 403 | `not allowed` | Not the owner and not an admin |
 | 404 | `not found` | No such reurl, or it has expired |
-| 500 | `db error` | Database failure; also returns `details` |
-| 500 | `failed to delete` | Also returns `details` |
+| 500 | `db error` | Database failure |
+| 500 | `failed to delete` |  |
 
 ---
 
@@ -1335,7 +1344,7 @@ Public redirect, no authentication.
 | Status | `error` | When |
 |---|---|---|
 | 404 | `not found` | No such key, it has expired, or its stored `target_url` is not a valid `http(s)` URL |
-| 500 | `db error` | Database failure; also returns `details` |
+| 500 | `db error` | Database failure |
 
 ---
 

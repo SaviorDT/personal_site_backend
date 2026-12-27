@@ -2,11 +2,13 @@ package storage
 
 import (
 	"errors"
+	"log/slog"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
 
 	"personal_site/controllers/utils"
+	"personal_site/logging"
 )
 
 type initUploadRequest struct {
@@ -32,6 +34,7 @@ func GetFile(c *gin.Context) {
 	}
 	space, err := openCallerSpace(c)
 	if err != nil {
+		slog.ErrorContext(c.Request.Context(), "get file: open storage space failed", "error", err)
 		c.JSON(500, gin.H{"error": "Cannot get file"})
 		return
 	}
@@ -49,6 +52,7 @@ func DeleteFile(c *gin.Context) {
 			writeSessionError(c, err, "Failed to cancel upload")
 			return
 		}
+		slog.InfoContext(c.Request.Context(), "upload cancelled", "event", "storage.upload_cancelled")
 		c.JSON(200, gin.H{"message": "Upload cancelled successfully"})
 		return
 	}
@@ -64,16 +68,19 @@ func DeleteFile(c *gin.Context) {
 	}
 	space, err := openCallerSpace(c)
 	if err != nil {
+		slog.ErrorContext(c.Request.Context(), "delete file: open storage space failed", "error", err)
 		c.JSON(500, gin.H{"error": "Failed to delete file"})
 		return
 	}
 	defer space.Close()
 
 	if err := space.Remove(rel); err != nil {
+		slog.ErrorContext(c.Request.Context(), "delete file: remove failed", "error", err)
 		c.JSON(500, gin.H{"error": "Failed to delete file"})
 		return
 	}
 
+	slog.InfoContext(c.Request.Context(), "file deleted", "event", "storage.file_deleted")
 	c.JSON(200, gin.H{"message": "File deleted successfully"})
 }
 
@@ -94,6 +101,7 @@ func UploadFile(c *gin.Context) {
 		return
 	}
 
+	slog.InfoContext(c.Request.Context(), "upload started", "event", "storage.upload_started", "size", req.Size)
 	c.JSON(201, gin.H{"session_id": sessionID})
 }
 
@@ -130,8 +138,10 @@ func WriteChunk(c *gin.Context) {
 	}
 
 	if completed {
+		slog.InfoContext(c.Request.Context(), "upload completed", "event", "storage.upload_completed")
 		c.JSON(200, gin.H{"status": "completed"})
 	} else {
+		logging.MarkRoutine(c.Request.Context())
 		c.JSON(200, gin.H{"status": "in_progress"})
 	}
 }
@@ -151,6 +161,7 @@ func UpdateFile(c *gin.Context) {
 	}
 	space, err := openCallerSpace(c)
 	if err != nil {
+		slog.ErrorContext(c.Request.Context(), "move file: open storage space failed", "error", err)
 		c.JSON(500, gin.H{"error": "Failed to update file"})
 		return
 	}
@@ -174,9 +185,11 @@ func UpdateFile(c *gin.Context) {
 			return
 		}
 		if err := move(space, rel, newRel); err != nil {
+			slog.ErrorContext(c.Request.Context(), "move file: rename failed", "error", err)
 			c.JSON(500, gin.H{"error": "Failed to move file"})
 			return
 		}
+		slog.InfoContext(c.Request.Context(), "file moved", "event", "storage.file_moved")
 	}
 
 	c.JSON(200, gin.H{"message": "File updated successfully"})
@@ -197,6 +210,7 @@ func writeSessionError(c *gin.Context, err error, fallbackMessage string) {
 	case errors.Is(err, ErrOverlappingWrite):
 		c.JSON(409, gin.H{"error": "Write overlaps with already written data"})
 	default:
+		slog.ErrorContext(c.Request.Context(), "upload: "+fallbackMessage, "error", err)
 		c.JSON(500, gin.H{"error": fallbackMessage})
 	}
 }

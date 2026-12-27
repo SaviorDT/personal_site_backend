@@ -13,7 +13,7 @@ var variableCache = make(map[string]string)
 func Init() error {
 	err := godotenv.Load()
 	if err != nil {
-		return fmt.Errorf("Error loading .env file: %v", err)
+		return fmt.Errorf("Error loading .env file: %w", err)
 	}
 	return nil
 }

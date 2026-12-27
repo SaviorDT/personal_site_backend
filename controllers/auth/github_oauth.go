@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -50,7 +51,8 @@ func getGitHubOAuthConfig() (*oauth2.Config, error) {
 func GitHubLoginStart(c *gin.Context) {
 	conf, err := getGitHubOAuthConfig()
 	if err != nil {
-		c.JSON(500, gin.H{"error": "GitHub OAuth not configured", "details": err.Error()})
+		slog.ErrorContext(c.Request.Context(), "oauth login: provider is not configured", "error", err, "provider", models.AuthProviderGitHub)
+		c.JSON(500, gin.H{"error": "GitHub OAuth not configured"})
 		return
 	}
 	state, ok := startOAuth(c, models.AuthProviderGitHub)
@@ -65,7 +67,8 @@ func GitHubLoginStart(c *gin.Context) {
 func GitHubLoginCallback(c *gin.Context, db *gorm.DB, sender VerificationSender) {
 	conf, err := getGitHubOAuthConfig()
 	if err != nil {
-		c.JSON(500, gin.H{"error": "GitHub OAuth not configured", "details": err.Error()})
+		slog.ErrorContext(c.Request.Context(), "oauth login: provider is not configured", "error", err, "provider", models.AuthProviderGitHub)
+		c.JSON(500, gin.H{"error": "GitHub OAuth not configured"})
 		return
 	}
 
@@ -82,13 +85,16 @@ func GitHubLoginCallback(c *gin.Context, db *gorm.DB, sender VerificationSender)
 
 	token, err := conf.Exchange(context.Background(), code)
 	if err != nil {
-		c.JSON(401, gin.H{"error": "Code exchange failed", "details": err.Error()})
+		slog.WarnContext(c.Request.Context(), "oauth login: code exchange failed",
+			"event", "auth.login_failed", "reason", "code_exchange_failed", "provider", models.AuthProviderGitHub, "error", err)
+		c.JSON(401, gin.H{"error": "Code exchange failed"})
 		return
 	}
 
-	ghUser, ghEmail, emailVerified, err := fetchGitHubUser(token.AccessToken)
+	ghUser, ghEmail, emailVerified, err := fetchGitHubUser(c.Request.Context(), token.AccessToken)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "Failed to fetch GitHub user", "details": err.Error()})
+		slog.ErrorContext(c.Request.Context(), "oauth login: fetch user profile failed", "error", err, "provider", models.AuthProviderGitHub)
+		c.JSON(500, gin.H{"error": "Failed to fetch GitHub user"})
 		return
 	}
 
@@ -103,8 +109,13 @@ func GitHubLoginCallback(c *gin.Context, db *gorm.DB, sender VerificationSender)
 	user, created, err := ensureUserFromOAuth(db, models.AuthProviderGitHub, fmt.Sprintf("%d", ghUser.ID), email,
 		emailVerified && ghEmail != "", ghUser.Login, ghUser.Name)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "Database error", "details": err.Error()})
+		slog.ErrorContext(c.Request.Context(), "oauth login: find or create user failed", "error", err, "provider", models.AuthProviderGitHub)
+		c.JSON(500, gin.H{"error": "Database error"})
 		return
+	}
+	if created {
+		slog.InfoContext(c.Request.Context(), "user registered",
+			"event", "auth.registered", "provider", models.AuthProviderGitHub, "user_id", user.ID)
 	}
 	if created && !user.Verified {
 		sendVerificationBestEffort(c.Request.Context(), sender, user)
@@ -113,11 +124,15 @@ func GitHubLoginCallback(c *gin.Context, db *gorm.DB, sender VerificationSender)
 	// Generate our JWT token and set cookie
 	jwtToken, err := GenerateToken(schemas.TokenPayload{UserID: user.ID, Role: string(user.Role), Nickname: user.Nickname}, user.ID)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "Failed to generate token", "details": err.Error()})
+		slog.ErrorContext(c.Request.Context(), "oauth login: generate token failed", "error", err, "provider", models.AuthProviderGitHub, "user_id", user.ID)
+		c.JSON(500, gin.H{"error": "Failed to generate token"})
 		return
 	}
 
-	setAuthCookie(c, jwtToken)
+	if !setAuthCookie(c, jwtToken) {
+		return
+	}
+	logLoginSucceeded(c, user.ID, models.AuthProviderGitHub)
 	finalizeLoginResponse(c, redirectBack, user, "GitHub login successful")
 }
 
@@ -134,7 +149,8 @@ type gitHubEmail struct {
 }
 
 // fetchGitHubUser also reports whether GitHub vouches for the returned email.
-func fetchGitHubUser(accessToken string) (*gitHubUser, string, bool, error) {
+// Failing to get the email is not fatal: the user logs in with a placeholder address.
+func fetchGitHubUser(ctx context.Context, accessToken string) (*gitHubUser, string, bool, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
 	req, _ := http.NewRequest("GET", "https://api.github.com/user", nil)
 	req.Header.Set("Authorization", "Bearer "+accessToken)
@@ -158,23 +174,27 @@ func fetchGitHubUser(accessToken string) (*gitHubUser, string, bool, error) {
 	req2.Header.Set("Accept", "application/vnd.github+json")
 	resp2, err := client.Do(req2)
 	if err != nil {
-		return &u, "", false, nil // Ignore email error
+		slog.WarnContext(ctx, "oauth login: fetch GitHub emails failed", "error", err)
+		return &u, "", false, nil
 	}
 	defer resp2.Body.Close()
 	if resp2.StatusCode != 200 {
+		slog.WarnContext(ctx, "oauth login: fetch GitHub emails failed", "status", resp2.StatusCode)
 		return &u, "", false, nil
 	}
 	var emails []gitHubEmail
-	if err := json.NewDecoder(resp2.Body).Decode(&emails); err == nil {
-		for _, e := range emails {
-			if e.Primary && e.Verified && e.Email != "" {
-				return &u, e.Email, true, nil
-			}
+	if err := json.NewDecoder(resp2.Body).Decode(&emails); err != nil {
+		slog.WarnContext(ctx, "oauth login: decode GitHub emails failed", "error", err)
+		return &u, "", false, nil
+	}
+	for _, e := range emails {
+		if e.Primary && e.Verified && e.Email != "" {
+			return &u, e.Email, true, nil
 		}
-		// fallback first
-		if len(emails) > 0 && emails[0].Email != "" {
-			return &u, emails[0].Email, emails[0].Verified, nil
-		}
+	}
+	// fallback first
+	if len(emails) > 0 && emails[0].Email != "" {
+		return &u, emails[0].Email, emails[0].Verified, nil
 	}
 	return &u, "", false, nil
 }

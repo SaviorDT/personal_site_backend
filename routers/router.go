@@ -1,7 +1,7 @@
 package routers
 
 import (
-	"log"
+	"log/slog"
 
 	"personal_site/config"
 	"personal_site/controllers"
@@ -22,7 +22,7 @@ func RegisterRouters(r *gin.Engine, db *gorm.DB) {
 	// startup. Without it, sending and forwarding fail at request time.
 	apiKey, err := config.GetVariableAsString("RESEND_API_KEY")
 	if err != nil {
-		log.Printf("mail: RESEND_API_KEY not set; sending and forwarding emails will not work")
+		slog.Warn("mail: RESEND_API_KEY not set; sending and forwarding emails will not work")
 	}
 	RegisterRoutersWithMailClient(r, db, mailController.NewResendMailClient(apiKey))
 }

@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -68,11 +68,14 @@ func (w *WebhookController) HandleResend(c *gin.Context) {
 	})
 	if errors.Is(err, ErrSecretNotConfigured) {
 		// Fail closed: never accept unverified requests.
+		slog.ErrorContext(c.Request.Context(), "mail webhook: signing secret is not configured", "error", err)
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "webhook not available"})
 		return
 	}
 	if err != nil {
 		// Do not tell the caller why verification failed.
+		slog.WarnContext(c.Request.Context(), "mail webhook: invalid signature",
+			"event", "mail.webhook_rejected", "error", err)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid signature"})
 		return
 	}
@@ -93,7 +96,7 @@ func (w *WebhookController) HandleResend(c *gin.Context) {
 
 	if err := handler(c.Request.Context(), event); err != nil {
 		// Log the cause server-side only (never the body: it holds personal data).
-		log.Printf("mail webhook: handling %q failed: %v", event.Type, err)
+		slog.ErrorContext(c.Request.Context(), "mail webhook: handle event failed", "error", err, "webhook_type", event.Type)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
 		return
 	}

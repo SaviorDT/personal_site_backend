@@ -1,10 +1,13 @@
 package auth
 
 import (
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
 	"personal_site/config"
+	"personal_site/logging"
 	"personal_site/models"
 	"personal_site/schemas"
 
@@ -47,6 +50,7 @@ func Register(c *gin.Context, db *gorm.DB, sender VerificationSender) {
 
 	hashedPassword, err := hashPassword(req.Password)
 	if err != nil {
+		slog.ErrorContext(c.Request.Context(), "register: hash password failed", "error", err)
 		c.JSON(500, gin.H{"error": "unable to hash password"})
 		return
 	}
@@ -59,10 +63,21 @@ func Register(c *gin.Context, db *gorm.DB, sender VerificationSender) {
 		Identifier: string(hashedPassword), // In a real application, you should hash the password
 	}
 
-	if err := db.Create(&user).Error; err != nil {
+	err = db.Create(&user).Error
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		slog.WarnContext(c.Request.Context(), "register: email already registered",
+			"event", "auth.register_failed", "reason", "duplicate_email")
+		c.JSON(http.StatusConflict, gin.H{"error": "Email already registered"})
+		return
+	}
+	if err != nil {
+		slog.ErrorContext(c.Request.Context(), "register: create user failed", "error", err)
 		c.JSON(500, gin.H{"error": "Failed to create user"})
 		return
 	}
+
+	slog.InfoContext(c.Request.Context(), "user registered",
+		"event", "auth.registered", "provider", user.Provider, "user_id", user.ID)
 
 	// Registration stands even if the mail fails: the user can ask again via /auth/verify-request.
 	sent := sendVerificationBestEffort(c.Request.Context(), sender, user)
@@ -87,6 +102,7 @@ func Login(c *gin.Context, db *gorm.DB) {
 
 	// Login failed
 	if err1 != nil || err2 != nil {
+		logPasswordLoginFailure(c, user.ID, err1)
 		c.JSON(401, gin.H{"error": "Invalid email or password"})
 		return
 	}
@@ -98,11 +114,15 @@ func Login(c *gin.Context, db *gorm.DB) {
 		Nickname: user.Nickname,
 	}, user.ID)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "Failed to generate token", "details": err.Error()})
+		slog.ErrorContext(c.Request.Context(), "login: generate token failed", "error", err, "user_id", user.ID)
+		c.JSON(500, gin.H{"error": "Failed to generate token"})
 		return
 	}
 
-	setAuthCookie(c, token)
+	if !setAuthCookie(c, token) {
+		return
+	}
+	logLoginSucceeded(c, user.ID, models.AuthProviderPassword)
 
 	c.JSON(200, loginResponse{
 		UserID:   user.ID,
@@ -110,6 +130,28 @@ func Login(c *gin.Context, db *gorm.DB) {
 		Role:     string(user.Role),
 		Nickname: user.Nickname,
 	})
+}
+
+// lookupErr is the error of finding the user by email, nil if one was found.
+func logPasswordLoginFailure(c *gin.Context, userID uint, lookupErr error) {
+	ctx := c.Request.Context()
+	if lookupErr != nil && !errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+		slog.ErrorContext(ctx, "login: load user failed", "error", lookupErr)
+		return
+	}
+	attrs := []any{"event", "auth.login_failed", "provider", models.AuthProviderPassword}
+	if lookupErr != nil {
+		attrs = append(attrs, "reason", "unknown_email")
+	} else {
+		attrs = append(attrs, "reason", "wrong_password", "user_id", userID)
+	}
+	slog.WarnContext(ctx, "login failed", attrs...)
+}
+
+func logLoginSucceeded(c *gin.Context, userID uint, provider models.AuthProvider) {
+	ctx := c.Request.Context()
+	logging.SetUserID(ctx, userID)
+	slog.InfoContext(ctx, "login succeeded", "event", "auth.login_succeeded", "provider", provider)
 }
 
 func Logout(c *gin.Context) {
@@ -154,33 +196,44 @@ func ChangePassword(c *gin.Context, db *gorm.DB) {
 
 	var dbUser models.User
 	if err := db.First(&dbUser, tokenUser.ID).Error; err != nil {
+		slog.ErrorContext(c.Request.Context(), "change password: load user failed", "error", err)
 		c.JSON(500, gin.H{"error": "Failed to find user"})
 		return
 	}
 
 	if dbUser.Provider != models.AuthProviderPassword {
+		logPasswordChangeFailure(c, "not_a_password_account")
 		c.JSON(403, gin.H{"error": "Password change only allowed for password-based accounts"})
 		return
 	}
 
 	if !checkPasswordHash(req.OldPassword, dbUser.Identifier) {
+		logPasswordChangeFailure(c, "wrong_old_password")
 		c.JSON(403, gin.H{"error": "Old password is incorrect"})
 		return
 	}
 
 	newHashedPassword, err := hashPassword(req.NewPassword)
 	if err != nil {
+		slog.ErrorContext(c.Request.Context(), "change password: hash password failed", "error", err)
 		c.JSON(500, gin.H{"error": "Failed to hash new password"})
 		return
 	}
 
 	dbUser.Identifier = newHashedPassword
 	if err := db.Save(&dbUser).Error; err != nil {
+		slog.ErrorContext(c.Request.Context(), "change password: save failed", "error", err)
 		c.JSON(500, gin.H{"error": "Failed to update password"})
 		return
 	}
 
+	slog.InfoContext(c.Request.Context(), "password changed", "event", "auth.password_changed")
 	c.JSON(200, gin.H{"message": "Password changed successfully"})
+}
+
+func logPasswordChangeFailure(c *gin.Context, reason string) {
+	slog.WarnContext(c.Request.Context(), "change password: rejected",
+		"event", "auth.password_change_failed", "reason", reason)
 }
 
 // ================= Helpers used by multiple providers =================
@@ -194,11 +247,13 @@ func fallbackNickname(parts ...string) string {
 	return "github_user"
 }
 
-func setAuthCookie(c *gin.Context, token string) {
+// setAuthCookie reports whether the cookie was set. On failure the response is already written.
+func setAuthCookie(c *gin.Context, token string) bool {
 	exp, err := config.GetVariableAsTimeDuration("DEFAULT_TOKEN_EXPIRATION")
 	if err != nil {
-		c.JSON(500, gin.H{"error": "Failed to get token expiration duration", "details": err.Error()})
-		return
+		slog.ErrorContext(c.Request.Context(), "login: DEFAULT_TOKEN_EXPIRATION is missing or invalid", "error", err)
+		c.JSON(500, gin.H{"error": "Failed to get token expiration duration"})
+		return false
 	}
 
 	c.SetSameSite(http.SameSiteLaxMode)
@@ -211,6 +266,7 @@ func setAuthCookie(c *gin.Context, token string) {
 		true,               // secure (set to true in production with HTTPS)
 		true,               // httpOnly
 	)
+	return true
 }
 
 func removeAuthCookie(c *gin.Context) {

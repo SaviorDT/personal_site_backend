@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"time"
@@ -34,12 +35,14 @@ func startOAuth(c *gin.Context, provider models.AuthProvider) (string, bool) {
 
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
+		slog.ErrorContext(c.Request.Context(), "oauth login: create state failed", "error", err, "provider", provider)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to start login"})
 		return "", false
 	}
 	nonce := base64.RawURLEncoding.EncodeToString(b)
 	state, err := json.Marshal(oauthState{Nonce: nonce, Redirect: redirect})
 	if err != nil {
+		slog.ErrorContext(c.Request.Context(), "oauth login: create state failed", "error", err, "provider", provider)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to start login"})
 		return "", false
 	}
@@ -59,6 +62,7 @@ func checkOAuthState(c *gin.Context, provider models.AuthProvider) (*url.URL, bo
 	nonce, cookieErr := c.Cookie(oauthStateCookie(provider))
 	if err != nil || cookieErr != nil || nonce == "" ||
 		subtle.ConstantTimeCompare([]byte(nonce), []byte(state.Nonce)) != 1 {
+		logStateRejected(c, provider, "state_mismatch")
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid or expired state"})
 		return nil, false
 	}
@@ -71,10 +75,16 @@ func checkOAuthState(c *gin.Context, provider models.AuthProvider) (*url.URL, bo
 	// State is unsigned: validate again.
 	target, ok := parseLoginRedirect(state.Redirect)
 	if !ok {
+		logStateRejected(c, provider, "redirect_not_allowed")
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Redirect URL is not allowed"})
 		return nil, false
 	}
 	return target, true
+}
+
+func logStateRejected(c *gin.Context, provider models.AuthProvider, reason string) {
+	slog.WarnContext(c.Request.Context(), "oauth login: callback state rejected",
+		"event", "auth.oauth_state_rejected", "provider", provider, "reason", reason)
 }
 
 func oauthStateCookie(provider models.AuthProvider) string {

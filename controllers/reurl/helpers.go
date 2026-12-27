@@ -1,10 +1,13 @@
 package reurl
 
 import (
+    "context"
     "errors"
+    "log/slog"
     "personal_site/models"
     "time"
 
+    "github.com/gin-gonic/gin"
     "gorm.io/gorm"
 )
 
@@ -62,4 +65,15 @@ func ClearExpiredUrls(db *gorm.DB, owner *uint, key *string, id *uint) error {
     }
 
     return query.Delete(&models.Reurl{}).Error
+}
+
+// clearExpiredBestEffort only tidies up, so a failure must not fail the request.
+func clearExpiredBestEffort(ctx context.Context, db *gorm.DB, owner *uint, key *string, id *uint) {
+    if err := ClearExpiredUrls(db, owner, key, id); err != nil {
+        slog.WarnContext(ctx, "clear expired reurls failed", "error", err)
+    }
+}
+
+func logAccessDenied(c *gin.Context, reurlID uint, action string) {
+    slog.WarnContext(c.Request.Context(), action+": not the owner", "event", "access.denied", "reurl_id", reurlID)
 }

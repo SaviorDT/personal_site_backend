@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"log/slog"
 	"net/mail"
 	"net/url"
 	"strings"
@@ -70,6 +71,7 @@ func (f *forwarder) Handle(ctx context.Context, event WebhookEvent) error {
 	if err := f.client.SendEmail(ctx, req, "forward-"+data.EmailID); err != nil {
 		return fmt.Errorf("send forward: %w", err)
 	}
+	slog.InfoContext(ctx, "inbound email forwarded", "event", "mail.forwarded", "email_id", data.EmailID)
 	return nil
 }
 

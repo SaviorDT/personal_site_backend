@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -49,7 +50,8 @@ func getGoogleOAuthConfig() (*oauth2.Config, error) {
 func GoogleLoginStart(c *gin.Context) {
 	conf, err := getGoogleOAuthConfig()
 	if err != nil {
-		c.JSON(500, gin.H{"error": "Google OAuth not configured", "details": err.Error()})
+		slog.ErrorContext(c.Request.Context(), "oauth login: provider is not configured", "error", err, "provider", models.AuthProviderGoogle)
+		c.JSON(500, gin.H{"error": "Google OAuth not configured"})
 		return
 	}
 	state, ok := startOAuth(c, models.AuthProviderGoogle)
@@ -64,7 +66,8 @@ func GoogleLoginStart(c *gin.Context) {
 func GoogleLoginCallback(c *gin.Context, db *gorm.DB, sender VerificationSender) {
 	conf, err := getGoogleOAuthConfig()
 	if err != nil {
-		c.JSON(500, gin.H{"error": "Google OAuth not configured", "details": err.Error()})
+		slog.ErrorContext(c.Request.Context(), "oauth login: provider is not configured", "error", err, "provider", models.AuthProviderGoogle)
+		c.JSON(500, gin.H{"error": "Google OAuth not configured"})
 		return
 	}
 	redirectBack, ok := checkOAuthState(c, models.AuthProviderGoogle)
@@ -79,13 +82,16 @@ func GoogleLoginCallback(c *gin.Context, db *gorm.DB, sender VerificationSender)
 	}
 	token, err := conf.Exchange(context.Background(), code)
 	if err != nil {
-		c.JSON(401, gin.H{"error": "Code exchange failed", "details": err.Error()})
+		slog.WarnContext(c.Request.Context(), "oauth login: code exchange failed",
+			"event", "auth.login_failed", "reason", "code_exchange_failed", "provider", models.AuthProviderGoogle, "error", err)
+		c.JSON(401, gin.H{"error": "Code exchange failed"})
 		return
 	}
 
 	gu, err := fetchGoogleUser(token.AccessToken)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "Failed to fetch Google user", "details": err.Error()})
+		slog.ErrorContext(c.Request.Context(), "oauth login: fetch user profile failed", "error", err, "provider", models.AuthProviderGoogle)
+		c.JSON(500, gin.H{"error": "Failed to fetch Google user"})
 		return
 	}
 
@@ -99,8 +105,13 @@ func GoogleLoginCallback(c *gin.Context, db *gorm.DB, sender VerificationSender)
 	user, created, err := ensureUserFromOAuth(db, models.AuthProviderGoogle, gu.Sub, email,
 		gu.EmailVerified && gu.Email != "", gu.Name)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "Database error", "details": err.Error(), "user": gu})
+		slog.ErrorContext(c.Request.Context(), "oauth login: find or create user failed", "error", err, "provider", models.AuthProviderGoogle)
+		c.JSON(500, gin.H{"error": "Database error"})
 		return
+	}
+	if created {
+		slog.InfoContext(c.Request.Context(), "user registered",
+			"event", "auth.registered", "provider", models.AuthProviderGoogle, "user_id", user.ID)
 	}
 	if created && !user.Verified {
 		sendVerificationBestEffort(c.Request.Context(), sender, user)
@@ -109,11 +120,15 @@ func GoogleLoginCallback(c *gin.Context, db *gorm.DB, sender VerificationSender)
 	// Generate JWT and set cookie
 	jwtToken, err := GenerateToken(schemas.TokenPayload{UserID: user.ID, Role: string(user.Role), Nickname: user.Nickname}, user.ID)
 	if err != nil {
-		c.JSON(500, gin.H{"error": "Failed to generate token", "details": err.Error()})
+		slog.ErrorContext(c.Request.Context(), "oauth login: generate token failed", "error", err, "provider", models.AuthProviderGoogle, "user_id", user.ID)
+		c.JSON(500, gin.H{"error": "Failed to generate token"})
 		return
 	}
 
-	setAuthCookie(c, jwtToken)
+	if !setAuthCookie(c, jwtToken) {
+		return
+	}
+	logLoginSucceeded(c, user.ID, models.AuthProviderGoogle)
 	finalizeLoginResponse(c, redirectBack, user, "Google login successful")
 }
 

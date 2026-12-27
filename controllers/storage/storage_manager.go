@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log"
+	"log/slog"
 	"math"
 	"os"
 	"path"
@@ -119,10 +119,10 @@ func (m *StorageManager) WriteFile(userID uint, path string, sessionID string, o
 
 	meta, ok := m.getUploadMeta(userID, path)
 	if !ok {
-		return false, fmt.Errorf("%w: userID %d path %s", ErrSessionNotFound, userID, path)
+		return false, fmt.Errorf("%w: userID %d", ErrSessionNotFound, userID)
 	}
 	if !meta.checkSession(sessionID) {
-		return false, fmt.Errorf("%w: userID %d path %s", ErrInvalidSession, userID, path)
+		return false, fmt.Errorf("%w: userID %d", ErrInvalidSession, userID)
 	}
 
 	if err := meta.reserve(offset, length); err != nil {
@@ -186,10 +186,10 @@ func (m *StorageManager) CancelUpload(userID uint, path string, sessionID string
 
 	meta, ok := m.getUploadMeta(userID, path)
 	if !ok {
-		return fmt.Errorf("%w: userID %d path %s", ErrSessionNotFound, userID, path)
+		return fmt.Errorf("%w: userID %d", ErrSessionNotFound, userID)
 	}
 	if !meta.checkSession(sessionID) {
-		return fmt.Errorf("%w: userID %d path %s", ErrInvalidSession, userID, path)
+		return fmt.Errorf("%w: userID %d", ErrInvalidSession, userID)
 	}
 
 	return m.purgeSession(userID, path)
@@ -210,9 +210,10 @@ func (m *StorageManager) PurgeExpiredUploads(expireThreshold time.Duration) []fi
 	var purged []fileKey
 	for _, key := range expired {
 		if err := m.purgeSession(key.userID, key.path); err != nil {
-			log.Println("[StorageManager] failed to purge expired upload for userID", key.userID, "path", key.path, "error:", err)
+			slog.Error("purge expired upload failed", "error", err, "user_id", key.userID)
 			continue
 		}
+		slog.Info("expired upload purged", "event", "storage.upload_expired", "user_id", key.userID)
 		purged = append(purged, key)
 	}
 	return purged
@@ -407,10 +408,10 @@ func cleanupOrphanedUploads(storageRoot string) error {
 		dataPath := filepath.Join(dataRoot, rel)
 
 		if err := os.Remove(dataPath); err != nil && !os.IsNotExist(err) {
-			log.Println("[CleanupOrphanedUploads] failed to remove orphaned data file:", dataPath, err)
+			slog.Error("clean up orphaned uploads: remove data file failed", "error", err)
 		}
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			log.Println("[CleanupOrphanedUploads] failed to remove orphaned meta file:", path, err)
+			slog.Error("clean up orphaned uploads: remove meta file failed", "error", err)
 		}
 		return nil
 	})

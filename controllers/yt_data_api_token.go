@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"log/slog"
 	"net/http"
 	"personal_site/config"
 	"personal_site/controllers/utils"
@@ -54,6 +55,7 @@ func GetYTDataAPIToken(c *gin.Context, db *gorm.DB) {
 	}
 
 	if err := db.Create(&history).Error; err != nil {
+		slog.ErrorContext(c.Request.Context(), "get YouTube token: save history failed", "error", err)
 		c.JSON(http.StatusInternalServerError, GetTokenResponse{
 			Token:   "",
 			Success: false,
@@ -82,6 +84,7 @@ func GetYTDataAPIToken(c *gin.Context, db *gorm.DB) {
 
 	token, err := config.GetVariableAsString("YT_DATA_API_TOKEN")
 	if err != nil || token == "" {
+		slog.ErrorContext(c.Request.Context(), "get YouTube token: YT_DATA_API_TOKEN is not configured", "error", err)
 		c.JSON(http.StatusInternalServerError, GetTokenResponse{
 			Token:   "",
 			Success: false,

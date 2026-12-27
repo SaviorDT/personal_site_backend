@@ -2,6 +2,7 @@ package api
 
 import (
 	"personal_site/database"
+	"personal_site/middlewares"
 	"personal_site/routers"
 	"testing"
 
@@ -42,7 +43,8 @@ func setup(t *testing.T) {
 		panic(err)
 	}
 
-	router = gin.Default()
+	router = gin.New()
+	router.Use(middlewares.RequestLogger(), middlewares.Recovery())
 	mailFake = &fakeMailClient{}
 	routers.RegisterRoutersWithMailClient(router, db, mailFake)
 }

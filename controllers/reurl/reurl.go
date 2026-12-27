@@ -3,6 +3,7 @@ package reurl
 import (
     "errors"
     "fmt"
+    "log/slog"
     "net/http"
     "personal_site/controllers/utils"
     "personal_site/models"
@@ -53,7 +54,8 @@ func CreateReurl(c *gin.Context, db *gorm.DB) {
         s := "7d"
         tptr, err := parseExpiresIn(&s)
         if err != nil {
-            c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error parsing default expiry", "details": err.Error()})
+            slog.ErrorContext(c.Request.Context(), "create reurl: parse default expiry failed", "error", err)
+            c.JSON(http.StatusInternalServerError, gin.H{"error": "internal error parsing default expiry"})
             return
         }
         expiresAt = tptr
@@ -78,7 +80,8 @@ func CreateReurl(c *gin.Context, db *gorm.DB) {
     } else {
         k, genErr := generateKey(db)
         if genErr != nil {
-            c.JSON(http.StatusInternalServerError, gin.H{"error": "key generation failed", "details": genErr.Error()})
+            slog.ErrorContext(c.Request.Context(), "create reurl: generate key failed", "error", genErr)
+            c.JSON(http.StatusInternalServerError, gin.H{"error": "key generation failed"})
             return
         }
         finalKey = k
@@ -90,7 +93,8 @@ func CreateReurl(c *gin.Context, db *gorm.DB) {
         c.JSON(http.StatusBadRequest, gin.H{"error": "key already exists"})
         return
     } else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-        c.JSON(http.StatusInternalServerError, gin.H{"error": "db error", "details": err.Error()})
+        slog.ErrorContext(c.Request.Context(), "create reurl: query failed", "error", err)
+        c.JSON(http.StatusInternalServerError, gin.H{"error": "db error"})
         return
     }
 
@@ -101,12 +105,14 @@ func CreateReurl(c *gin.Context, db *gorm.DB) {
         OwnerID:   user.ID,
     }
 
-	_ = ClearExpiredUrls(db, &user.ID, &finalKey, nil)
+	clearExpiredBestEffort(c.Request.Context(), db, &user.ID, &finalKey, nil)
     if err := db.Create(&reurl).Error; err != nil {
-        c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create reurl", "details": err.Error()})
+        slog.ErrorContext(c.Request.Context(), "create reurl: insert failed", "error", err)
+        c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create reurl"})
         return
     }
 
+    slog.InfoContext(c.Request.Context(), "reurl created", "event", "reurl.created", "reurl_id", reurl.ID)
     c.JSON(http.StatusCreated, gin.H{"data": reurl})
 }
 
@@ -116,18 +122,20 @@ func ListReurls(c *gin.Context, db *gorm.DB) {
 
     var results []models.Reurl
     if utils.IsAdminUser(c) {
-		_ = ClearExpiredUrls(db, nil, nil, nil)
+		clearExpiredBestEffort(c.Request.Context(), db, nil, nil, nil)
         if err := db.Preload("Owner").Find(&results).Error; err != nil {
-            c.JSON(http.StatusInternalServerError, gin.H{"error": "db error", "details": err.Error()})
+            slog.ErrorContext(c.Request.Context(), "list reurls: query failed", "error", err)
+            c.JSON(http.StatusInternalServerError, gin.H{"error": "db error"})
             return
         }
         c.JSON(http.StatusOK, gin.H{"data": results})
         return
     }
 
-	_ = ClearExpiredUrls(db, &user.ID, nil, nil)
+	clearExpiredBestEffort(c.Request.Context(), db, &user.ID, nil, nil)
     if err := db.Where("owner_id = ?", user.ID).Find(&results).Error; err != nil {
-        c.JSON(http.StatusInternalServerError, gin.H{"error": "db error", "details": err.Error()})
+        slog.ErrorContext(c.Request.Context(), "list reurls: query failed", "error", err)
+        c.JSON(http.StatusInternalServerError, gin.H{"error": "db error"})
         return
     }
 
@@ -146,7 +154,7 @@ func GetReurl(c *gin.Context, db *gorm.DB) {
     }
 
     // Clear expired urls for this id
-    _ = ClearExpiredUrls(db, nil, nil, &id)
+    clearExpiredBestEffort(c.Request.Context(), db, nil, nil, &id)
 
     var reurl models.Reurl
     if err := db.Preload("Owner").First(&reurl, id).Error; err != nil {
@@ -154,13 +162,15 @@ func GetReurl(c *gin.Context, db *gorm.DB) {
             c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
             return
         }
-        c.JSON(http.StatusInternalServerError, gin.H{"error": "db error", "details": err.Error()})
+        slog.ErrorContext(c.Request.Context(), "get reurl: query failed", "error", err)
+        c.JSON(http.StatusInternalServerError, gin.H{"error": "db error"})
         return
     }
 
     if !utils.IsAdminUser(c) {
         user, _ := utils.GetTokenUser(c)
         if reurl.OwnerID != user.ID {
+            logAccessDenied(c, reurl.ID, "get reurl")
             c.JSON(http.StatusForbidden, gin.H{"error": "not allowed"})
             return
         }
@@ -181,7 +191,7 @@ func PatchReurl(c *gin.Context, db *gorm.DB) {
     }
 
     // Clear expired urls for this id
-    _ = ClearExpiredUrls(db, nil, nil, &id)
+    clearExpiredBestEffort(c.Request.Context(), db, nil, nil, &id)
 
     var reurl models.Reurl
     if err := db.First(&reurl, id).Error; err != nil {
@@ -189,13 +199,15 @@ func PatchReurl(c *gin.Context, db *gorm.DB) {
             c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
             return
         }
-        c.JSON(http.StatusInternalServerError, gin.H{"error": "db error", "details": err.Error()})
+        slog.ErrorContext(c.Request.Context(), "update reurl: query failed", "error", err)
+        c.JSON(http.StatusInternalServerError, gin.H{"error": "db error"})
         return
     }
 
     if !utils.IsAdminUser(c) {
         user, _ := utils.GetTokenUser(c)
         if reurl.OwnerID != user.ID {
+            logAccessDenied(c, reurl.ID, "update reurl")
             c.JSON(http.StatusForbidden, gin.H{"error": "not allowed"})
             return
         }
@@ -220,7 +232,8 @@ func PatchReurl(c *gin.Context, db *gorm.DB) {
                 c.JSON(http.StatusBadRequest, gin.H{"error": "key already exists"})
                 return
             } else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-                c.JSON(http.StatusInternalServerError, gin.H{"error": "db error", "details": err.Error()})
+                slog.ErrorContext(c.Request.Context(), "update reurl: query failed", "error", err)
+                c.JSON(http.StatusInternalServerError, gin.H{"error": "db error"})
                 return
             }
             reurl.Key = newKey
@@ -250,10 +263,12 @@ func PatchReurl(c *gin.Context, db *gorm.DB) {
     }
 
     if err := db.Save(&reurl).Error; err != nil {
-        c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update", "details": err.Error()})
+        slog.ErrorContext(c.Request.Context(), "update reurl: save failed", "error", err)
+        c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update"})
         return
     }
 
+    slog.InfoContext(c.Request.Context(), "reurl updated", "event", "reurl.updated", "reurl_id", reurl.ID)
     c.JSON(http.StatusOK, gin.H{"data": reurl})
 }
 
@@ -269,7 +284,7 @@ func DeleteReurl(c *gin.Context, db *gorm.DB) {
     }
 
     // Clear expired urls for this id
-    _ = ClearExpiredUrls(db, nil, nil, &id)
+    clearExpiredBestEffort(c.Request.Context(), db, nil, nil, &id)
 
     var reurl models.Reurl
     if err := db.First(&reurl, id).Error; err != nil {
@@ -277,23 +292,27 @@ func DeleteReurl(c *gin.Context, db *gorm.DB) {
             c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
             return
         }
-        c.JSON(http.StatusInternalServerError, gin.H{"error": "db error", "details": err.Error()})
+        slog.ErrorContext(c.Request.Context(), "delete reurl: query failed", "error", err)
+        c.JSON(http.StatusInternalServerError, gin.H{"error": "db error"})
         return
     }
 
     if !utils.IsAdminUser(c) {
         user, _ := utils.GetTokenUser(c)
         if reurl.OwnerID != user.ID {
+            logAccessDenied(c, reurl.ID, "delete reurl")
             c.JSON(http.StatusForbidden, gin.H{"error": "not allowed"})
             return
         }
     }
 
     if err := db.Delete(&reurl).Error; err != nil {
-        c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete", "details": err.Error()})
+        slog.ErrorContext(c.Request.Context(), "delete reurl: delete failed", "error", err)
+        c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete"})
         return
     }
 
+    slog.InfoContext(c.Request.Context(), "reurl deleted", "event", "reurl.deleted", "reurl_id", reurl.ID)
     c.JSON(http.StatusOK, gin.H{"success": true})
 }
 
@@ -302,7 +321,7 @@ func Redirect(c *gin.Context, db *gorm.DB) {
     key := c.Param("key")
 
     // Clear expired urls for this key
-    _ = ClearExpiredUrls(db, nil, &key, nil)
+    clearExpiredBestEffort(c.Request.Context(), db, nil, &key, nil)
 
     var reurl models.Reurl
     if err := db.Where("`key` = ?", key).First(&reurl).Error; err != nil {
@@ -310,12 +329,15 @@ func Redirect(c *gin.Context, db *gorm.DB) {
             c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
             return
         }
-        c.JSON(http.StatusInternalServerError, gin.H{"error": "db error", "details": err.Error()})
+        slog.ErrorContext(c.Request.Context(), "redirect reurl: query failed", "error", err)
+        c.JSON(http.StatusInternalServerError, gin.H{"error": "db error"})
         return
     }
 
     if reurl.ExpiresAt != nil && time.Now().After(*reurl.ExpiresAt) {
-        _ = db.Delete(&reurl)
+        if err := db.Delete(&reurl).Error; err != nil {
+            slog.WarnContext(c.Request.Context(), "redirect reurl: delete expired failed", "error", err, "reurl_id", reurl.ID)
+        }
         c.JSON(http.StatusGone, gin.H{"error": "expired"})
         return
     }

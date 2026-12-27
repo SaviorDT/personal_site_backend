@@ -1,9 +1,11 @@
 package storage
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"os"
@@ -39,6 +41,7 @@ func CreateShareCode(c *gin.Context, db *gorm.DB) {
 	}
 	space, err := openCallerSpace(c)
 	if err != nil {
+		slog.ErrorContext(c.Request.Context(), "create share code: open storage space failed", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create share code"})
 		return
 	}
@@ -63,6 +66,7 @@ func CreateShareCode(c *gin.Context, db *gorm.DB) {
 
 	code, err := generateShareCode(db)
 	if err != nil {
+		slog.ErrorContext(c.Request.Context(), "create share code: generate code failed", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to generate share code"})
 		return
 	}
@@ -82,10 +86,12 @@ func CreateShareCode(c *gin.Context, db *gorm.DB) {
 	}
 
 	if err := db.Create(&share).Error; err != nil {
+		slog.ErrorContext(c.Request.Context(), "create share code: insert failed", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create share code"})
 		return
 	}
 
+	slog.InfoContext(c.Request.Context(), "share code created", "event", "storage.share_created", "share_id", share.ID, "share_type", share.Type)
 	c.JSON(http.StatusCreated, gin.H{"data": share})
 }
 
@@ -151,9 +157,12 @@ func randomBase62(length int) (string, error) {
 // hasn't expired, and matches the expected type. On success it bumps the
 // (purely informational, never-enforced) use counter and returns the
 // record; on failure it returns the HTTP status and message to send back.
-func loadValidShare(db *gorm.DB, code string, expectedType models.ShareType) (*models.ShareCode, int, string) {
+func loadValidShare(ctx context.Context, db *gorm.DB, code string, expectedType models.ShareType) (*models.ShareCode, int, string) {
 	var share models.ShareCode
 	if err := db.Where("code = ?", code).First(&share).Error; err != nil {
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			slog.ErrorContext(ctx, "open share: load share code failed", "error", err)
+		}
 		return nil, http.StatusNotFound, "Share code not found"
 	}
 
@@ -169,7 +178,9 @@ func loadValidShare(db *gorm.DB, code string, expectedType models.ShareType) (*m
 		return nil, http.StatusBadRequest, fmt.Sprintf("Share code type mismatch: expected %s, got %s", expectedType, share.Type)
 	}
 
-	_ = db.Model(&share).UpdateColumn("use_count", gorm.Expr("use_count + 1")).Error
+	if err := db.Model(&share).UpdateColumn("use_count", gorm.Expr("use_count + 1")).Error; err != nil {
+		slog.WarnContext(ctx, "open share: update use count failed", "error", err, "share_id", share.ID)
+	}
 
 	return &share, 0, ""
 }
@@ -190,6 +201,7 @@ func openShareOwnerSpace(c *gin.Context, share *models.ShareCode) (*os.Root, str
 	}
 	space, err := openSpace(shareOwnerID(share), NormalFile)
 	if err != nil {
+		slog.ErrorContext(c.Request.Context(), "open share: open storage space failed", "error", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to resolve share"})
 		return nil, "", false
 	}
@@ -201,7 +213,7 @@ func openShareOwnerSpace(c *gin.Context, share *models.ShareCode) (*os.Root, str
 func GetSharedFile(c *gin.Context, db *gorm.DB) {
 	code := c.Param("share_code")
 
-	share, status, errMsg := loadValidShare(db, code, models.ShareTypeFile)
+	share, status, errMsg := loadValidShare(c.Request.Context(), db, code, models.ShareTypeFile)
 	if share == nil {
 		c.JSON(status, gin.H{"error": errMsg})
 		return
@@ -226,7 +238,7 @@ func GetSharedFile(c *gin.Context, db *gorm.DB) {
 func GetSharedFolderFile(c *gin.Context, db *gorm.DB) {
 	code := c.Param("share_code")
 
-	share, status, errMsg := loadValidShare(db, code, models.ShareTypeFolder)
+	share, status, errMsg := loadValidShare(c.Request.Context(), db, code, models.ShareTypeFolder)
 	if share == nil {
 		c.JSON(status, gin.H{"error": errMsg})
 		return
@@ -251,6 +263,7 @@ func GetSharedFolderFile(c *gin.Context, db *gorm.DB) {
 
 	folder, err := space.OpenRoot(sharePath)
 	if err != nil {
+		logUnlessNotExist(c, "open share: open folder failed", err)
 		http.NotFound(c.Writer, c.Request)
 		return
 	}
@@ -264,7 +277,7 @@ func GetSharedFolderFile(c *gin.Context, db *gorm.DB) {
 func GetSharedFolderFolder(c *gin.Context, db *gorm.DB) {
 	code := c.Param("share_code")
 
-	share, status, errMsg := loadValidShare(db, code, models.ShareTypeFolder)
+	share, status, errMsg := loadValidShare(c.Request.Context(), db, code, models.ShareTypeFolder)
 	if share == nil {
 		c.JSON(status, gin.H{"error": errMsg})
 		return
@@ -284,6 +297,7 @@ func GetSharedFolderFolder(c *gin.Context, db *gorm.DB) {
 
 	folder, err := space.OpenRoot(sharePath)
 	if err != nil {
+		logUnlessNotExist(c, "list shared folder: read failed", err)
 		c.JSON(http.StatusOK, gin.H{})
 		return
 	}
@@ -291,6 +305,7 @@ func GetSharedFolderFolder(c *gin.Context, db *gorm.DB) {
 
 	folderContent, err := getFolderContent(folder, subPath)
 	if err != nil {
+		logUnlessNotExist(c, "list shared folder: read failed", err)
 		c.JSON(http.StatusOK, gin.H{})
 		return
 	}

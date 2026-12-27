@@ -2,8 +2,8 @@ package storage
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
+	"log/slog"
 	"mime"
 	"net/http"
 	"os"
@@ -15,6 +15,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+var errDestinationExists = errors.New("destination already exists")
 
 func mkDirIfNotExists(root *os.Root, folderPath string) error {
 	if _, err := root.Stat(folderPath); !errors.Is(err, fs.ErrNotExist) {
@@ -81,6 +83,7 @@ func getFolderContent(root *os.Root, folderPath string) ([]map[string]any, error
 func serveFile(c *gin.Context, root *os.Root, filePath string) {
 	f, err := root.Open(filePath)
 	if err != nil {
+		logUnlessNotExist(c, "get file: open failed", err)
 		http.NotFound(c.Writer, c.Request)
 		return
 	}
@@ -96,13 +99,20 @@ func serveFile(c *gin.Context, root *os.Root, filePath string) {
 	http.ServeContent(c.Writer, c.Request, info.Name(), info.ModTime(), f)
 }
 
+// logUnlessNotExist is for failures the client sees as "not found" or empty.
+func logUnlessNotExist(c *gin.Context, msg string, err error) {
+	if !errors.Is(err, fs.ErrNotExist) {
+		slog.WarnContext(c.Request.Context(), msg, "error", err)
+	}
+}
+
 func move(root *os.Root, oldPath, newPath string) error {
 	if _, err := root.Stat(oldPath); err != nil {
 		return err
 	}
 
 	if _, err := root.Stat(newPath); err == nil {
-		return fmt.Errorf("destination directory already exists: %s", newPath)
+		return errDestinationExists
 	}
 
 	return root.Rename(oldPath, newPath)

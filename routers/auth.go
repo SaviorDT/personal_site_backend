@@ -1,7 +1,7 @@
 package routers
 
 import (
-	"log"
+	"log/slog"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -23,7 +23,7 @@ func (a authRouter) RegisterRoutes(r *gin.RouterGroup, db *gorm.DB) {
 	// Verification Email is sent (verify-request answers 503).
 	verifyFrom, err := config.GetVariableAsString("VERIFY_FROM")
 	if err != nil {
-		log.Printf("auth: VERIFY_FROM not set; verification emails will not be sent")
+		slog.Warn("auth: VERIFY_FROM not set; verification emails will not be sent")
 	}
 	verification := authController.NewVerificationController(
 		db, mailController.NewVerificationMailer(a.mailClient, verifyFrom))

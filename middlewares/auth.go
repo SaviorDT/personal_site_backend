@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"personal_site/logging"
 	"personal_site/schemas"
 )
 
@@ -19,7 +20,7 @@ func AuthRequired() gin.HandlerFunc {
 
 		validToken, err := authController.ValidateToken(token)
 		if err != nil || !validToken.Valid {
-			c.JSON(401, gin.H{"error": "Invalid or expired token", "details": err.Error()})
+			c.JSON(401, gin.H{"error": "Invalid or expired token"})
 			c.Abort()
 			return
 		}
@@ -34,6 +35,7 @@ func AuthRequired() gin.HandlerFunc {
 		user := (&claims.Payload).ExtractUser()
 
 		c.Set("user", user)
+		logging.SetUserID(c.Request.Context(), user.ID)
 
 		c.Next()
 	}
@@ -59,7 +61,7 @@ func AuthOptional() gin.HandlerFunc {
 		validToken, err := authController.ValidateToken(token)
 		if err != nil || !validToken.Valid {
 			// Invalid token, continue without setting user
-			c.JSON(401, gin.H{"error": "Invalid or expired token", "details": err.Error()})
+			c.JSON(401, gin.H{"error": "Invalid or expired token"})
 			c.Abort()
 			return
 		}
@@ -74,6 +76,7 @@ func AuthOptional() gin.HandlerFunc {
 
 		user := (&claims.Payload).ExtractUser()
 		c.Set("user", user)
+		logging.SetUserID(c.Request.Context(), user.ID)
 
 		c.Next()
 	}
